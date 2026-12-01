@@ -1,0 +1,231 @@
+import { ReactiveStore } from "@luna/core";
+import { redux, TidalApi } from "@luna/lib";
+
+import type { Progress } from "../../../shared/library";
+import type { Artist, Id, ReleaseType } from "../../../shared/logic";
+import { DAY, isoDay, type Entry } from "./feed";
+
+export type Catalog = { at: number; releases: Entry[] };
+export type SyncResult = { catalog: Catalog; added: number; failed: number };
+
+export const WINDOW_DAYS = 180;
+const BATCH = 20;
+const CONCURRENCY = 3;
+/** TIDAL includes this many of an artist's releases, newest first. */
+const INCLUDED = 20;
+/** Tracks TIDAL includes with an album. */
+const TRACKS = 20;
+const EXTRA_PAGES = 5;
+const RETRIES = 3;
+/** The first sync is long, so what is known is shown every so many requests. */
+const PARTIAL_BATCHES = 15;
+/** TIDAL files many EPs as singles. */
+const EP_TRACKS = 4;
+
+const store = ReactiveStore.getStore("release-list");
+
+type Ref = { id: string; type: string };
+type Attributes = {
+	title: string;
+	version?: string | null;
+	releaseDate?: string;
+	numberOfItems?: number;
+	albumType?: string;
+	availability?: string[];
+	createdAt?: string;
+	explicit?: boolean;
+	name?: string;
+	files?: { href: string }[];
+};
+type Resource = Ref & { attributes: Attributes; relationships?: Record<string, { data?: Ref[] } | undefined> };
+type Document = { data: Resource[]; included?: Resource[]; links?: { meta?: { nextCursor?: string } } };
+type Reply = { data?: unknown; response: { ok: boolean; status: number; headers: Headers } };
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const get = async (path: string, query: Record<string, unknown>, id?: string): Promise<Document> => {
+	const load = TidalApi.openApi.GET as unknown as (path: string, options: unknown) => Promise<Reply>;
+	const { countryCode } = redux.store.getState().session;
+	for (let attempt = 0; ; attempt++) {
+		const { data, response } = await load(path, { params: { path: id === undefined ? {} : { id }, query: { countryCode, ...query } } });
+		if (response.ok && data !== undefined) return data as Document;
+		if (attempt === RETRIES || (response.status !== 429 && response.status < 500)) throw new Error(`TIDAL returned ${response.status}`);
+		await wait((Number(response.headers.get("Retry-After")) || 4 * (attempt + 1)) * 1000);
+	}
+};
+
+const inParallel = async <T>(items: readonly T[], work: (item: T) => Promise<void>) => {
+	const queue = [...items];
+	const worker = async () => {
+		for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
+	};
+	await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+};
+
+const batches = <T>(items: readonly T[]): T[][] => Array.from({ length: Math.ceil(items.length / BATCH) }, (_, i) => items.slice(i * BATCH, (i + 1) * BATCH));
+
+const index = (document: Document) => new Map((document.included ?? []).map((resource) => [`${resource.type}/${resource.id}`, resource]));
+
+const dateOf = ({ attributes }: Resource) => attributes.releaseDate?.slice(0, 10) ?? "";
+
+const toType = ({ albumType, numberOfItems = 0 }: Attributes): ReleaseType => {
+	if (albumType === "EP") return "ep";
+	if (albumType === "SINGLE") return numberOfItems >= EP_TRACKS ? "ep" : "single";
+	return "album";
+};
+
+const toTitle = ({ title, version }: Attributes) => {
+	const suffix = version?.trim();
+	return suffix && !title.toLowerCase().includes(suffix.toLowerCase()) ? `${title} (${suffix})` : title;
+};
+
+/** What can change until a release is out, which every scan reads anyway. */
+const basics = (album: Resource) => ({
+	title: toTitle(album.attributes),
+	type: toType(album.attributes),
+	tracks: album.attributes.numberOfItems ?? 0,
+	released: dateOf(album),
+	explicit: album.attributes.explicit ?? false,
+});
+
+type Found = { album: Resource; via: Id[] };
+
+/** Every followed artist's releases since `cutoff`, 20 artists to a request. Reading back stops at releases in `known`. */
+const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlySet<string>, onProgress: Progress) => {
+	const found = new Map<string, Found>();
+	/** Artists whose older releases weren't read. */
+	const partial = new Set<string>();
+	const failed = new Set<string>();
+	const note = (artistId: string, album: Resource) => {
+		if (dateOf(album) < cutoff) return;
+		const known = found.get(album.id);
+		if (known === undefined) found.set(album.id, { album, via: [Number(artistId)] });
+		else if (!known.via.includes(Number(artistId))) known.via.push(Number(artistId));
+	};
+	const scanRest = async (artistId: string) => {
+		let cursor: string | undefined;
+		for (let page = 0; page < EXTRA_PAGES; page++) {
+			const document = await get("/artists/{id}/relationships/albums", { include: ["albums"], ...(cursor && { "page[cursor]": cursor }) }, artistId);
+			const albums = (document.included ?? []).filter(({ type }) => type === "albums");
+			for (const album of albums) note(artistId, album);
+			cursor = document.links?.meta?.nextCursor;
+			if (cursor === undefined || albums.some((album) => dateOf(album) < cutoff)) return;
+		}
+	};
+
+	let done = 0;
+	await inParallel(batches(artists), async (batch) => {
+		try {
+			const document = await get("/artists", { "filter[id]": batch.map(({ id }) => String(id)), include: ["albums"] });
+			const included = index(document);
+			for (const artist of document.data) {
+				const albums = (artist.relationships?.albums?.data ?? []).flatMap(({ id }) => included.get(`albums/${id}`) ?? []);
+				for (const album of albums) note(artist.id, album);
+				if (albums.length < INCLUDED || albums.some((album) => dateOf(album) < cutoff)) continue;
+				if (albums.some(({ id }) => known.has(id))) partial.add(artist.id);
+				else await scanRest(artist.id);
+			}
+		} catch (error) {
+			console.warn("[Release List]", error);
+			for (const { id } of batch) failed.add(String(id));
+		}
+		onProgress((done += batch.length), artists.length);
+	});
+	return { found, partial, failed };
+};
+
+/** Credits and covers, only read for releases that weren't known. A batch that fails is tried again by the next sync. */
+const describe = async (found: readonly Found[], onProgress: Progress, onPartial: (entries: Entry[]) => void): Promise<Entry[]> => {
+	const entries: Entry[] = [];
+	let [started, done] = [0, 0];
+	await inParallel(batches(found), async (batch) => {
+		if (++started % PARTIAL_BATCHES === 0) onPartial([...entries]);
+		onProgress((done += batch.length), found.length);
+		const document = await get("/albums", { "filter[id]": batch.map(({ album }) => album.id), include: ["artists", "coverArt"] }).catch((error) => {
+			console.warn("[Release List]", error);
+		});
+		if (document === undefined) return;
+		const included = index(document);
+		const viaOf = new Map(batch.map(({ album, via }) => [album.id, via]));
+		for (const album of document.data) {
+			const via = viaOf.get(album.id) ?? [];
+			const credits = (album.relationships?.artists?.data ?? []).flatMap(({ id }) => included.get(`artists/${id}`) ?? []);
+			const artistNames = credits.flatMap(({ attributes }) => attributes.name ?? []);
+			const art = included.get(`artworks/${album.relationships?.coverArt?.data?.[0]?.id}`);
+			entries.push({
+				id: Number(album.id),
+				...basics(album),
+				artist: artistNames.join(", "),
+				artistNames,
+				artistId: Number(credits[0]?.id ?? via[0]),
+				cover: art?.attributes.files?.[0]?.href.match(/\/images\/(.+)\/\d+x\d+/)?.[1].replace(/\//g, "-") ?? "",
+				via,
+			});
+		}
+	});
+	return entries;
+};
+
+/** A future date often belongs to the physical edition: a release whose tracks can all be played is already out. */
+const findOut = async (found: readonly Found[], today: string): Promise<Map<string, boolean>> => {
+	const isOut = new Map<string, boolean>();
+	const upcoming = found.filter(({ album }) => dateOf(album) > today);
+	for (const { album } of upcoming) if (!album.attributes.availability?.length) isOut.set(album.id, false);
+	await inParallel(batches(upcoming.filter(({ album }) => !isOut.has(album.id))), async (batch) => {
+		const document = await get("/albums", { "filter[id]": batch.map(({ album }) => album.id), include: ["items"] }).catch((error) => {
+			console.warn("[Release List]", error);
+		});
+		const included = index(document ?? { data: [] });
+		for (const album of document?.data ?? []) {
+			const tracks = (album.relationships?.items?.data ?? []).map(({ type, id }) => included.get(`${type}/${id}`));
+			const playable = tracks.filter((track) => track?.attributes.availability?.includes("STREAM")).length;
+			isOut.set(album.id, playable > 0 && playable >= Math.min(TRACKS, album.attributes.numberOfItems ?? 0));
+		}
+	});
+	return isOut;
+};
+
+export const loadCatalog = async (): Promise<Catalog> => (await store.get<Catalog>("catalog")) ?? { at: 0, releases: [] };
+
+export const clearCatalog = () => store.del("catalog");
+
+export const sync = async (artists: readonly Artist[], onScan: Progress, onDescribe: Progress, onPartial: (releases: Entry[]) => void): Promise<SyncResult> => {
+	const before = await loadCatalog();
+	const cutoff = isoDay(Date.now() - WINDOW_DAYS * DAY);
+	const known = new Map(before.releases.map((entry) => [String(entry.id), entry]));
+	const { found, partial, failed } = await scan(artists, cutoff, new Set(before.at > 0 ? known.keys() : []), onScan);
+	if (artists.length > 0 && failed.size === artists.length) throw new Error("TIDAL didn't answer. Try again later.");
+	const today = isoDay(Date.now());
+	const isOut = await findOut([...found.values()], today);
+	/** TIDAL doesn't say when an early release came out: it is the day it was noticed, or about when it was uploaded. */
+	const dated = (entry: Entry, album: Resource): Entry => {
+		const previous = known.get(album.id);
+		const out = isOut.get(album.id);
+		if (dateOf(album) <= today) return { ...entry, waiting: undefined };
+		if (out === undefined) return previous ? { ...entry, released: previous.released, waiting: previous.waiting } : entry;
+		if (!out) return { ...entry, waiting: true };
+		const noticed = previous && previous.released <= today ? previous.released : previous?.waiting ? today : album.attributes.createdAt?.slice(0, 10);
+		return { ...entry, released: noticed ?? today, waiting: undefined };
+	};
+	const kept = before.releases.flatMap((entry): Entry[] => {
+		const match = found.get(String(entry.id));
+		if (match) return [dated({ ...entry, ...basics(match.album), via: match.via }, match.album)];
+		// Artists that weren't fully read keep what was known about them
+		return entry.released >= cutoff && entry.via.some((id) => failed.has(String(id)) || partial.has(String(id))) ? [entry] : [];
+	});
+	const unknown = [...found.values()].filter(({ album }) => !known.has(album.id)).sort((a, b) => dateOf(b.album).localeCompare(dateOf(a.album)));
+	const date = (entries: Entry[]) => entries.map((entry) => dated(entry, found.get(String(entry.id))!.album));
+	const described = await describe(unknown, onDescribe, (entries) => {
+		const releases = [...date(entries), ...kept];
+		onPartial(releases);
+		// A sync cut short by closing TIDAL picks up from here
+		store.set<Catalog>("catalog", { at: before.at, releases }).catch(console.error);
+	});
+	const fresh = date(described);
+	const catalog: Catalog = { at: failed.size > 0 ? before.at : Date.now(), releases: [...fresh, ...kept] };
+	await store.set("catalog", catalog);
+	return { catalog, added: before.releases.length === 0 ? 0 : fresh.length, failed: failed.size };
+};
+
+export const readView = async <T extends object>(fallback: T): Promise<T> => ({ ...fallback, ...(await store.get<Partial<T>>("view")) });
+export const writeView = <T extends object>(view: T) => store.set("view", view);

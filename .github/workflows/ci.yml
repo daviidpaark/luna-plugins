@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Check and Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: luna-plugins
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          path: luna-plugins
+
+      - name: Checkout library-badges
+        uses: actions/checkout@v7
+        with:
+          repository: daviidpaark/library-badges
+          path: library-badges
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: luna-plugins/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check types
+        run: pnpm check
+
+      - name: Build
+        run: pnpm build

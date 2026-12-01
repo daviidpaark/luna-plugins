@@ -1,0 +1,10 @@
+{
+	"name": "release-list",
+	"description": "New and upcoming releases from the artists you follow on TIDAL, day by day",
+	"author": {
+		"name": "daviidpaark",
+		"url": "https://github.com/daviidpaark"
+	},
+	"main": "./src/index.tsx",
+	"type": "module"
+}

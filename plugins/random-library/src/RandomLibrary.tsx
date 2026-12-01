@@ -1,0 +1,445 @@
+import React from "react";
+
+import { AlbumCard, ArtistCard, EditionsMenu, Grid, Icon, imageUrl, Placeholders, showError } from "../../../shared/cards";
+import { Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { backIcon, outIcon, playIcon, shuffleIcon } from "../../../shared/icons";
+import {
+	albumSaved,
+	cached,
+	fetchArtist,
+	libraryChanged,
+	loadDiscography,
+	openAlbum,
+	openArtist,
+	playArtist,
+	refreshAlbums,
+	refreshArtists,
+	remember,
+} from "../../../shared/library";
+import {
+	applyOrder,
+	countFilters,
+	filterReleases,
+	groupEditions,
+	RELEASE_FILTERS,
+	searchMatcher,
+	shuffle,
+	sortAlbums,
+	sortArtists,
+	SORTS,
+	type Album,
+	type Artist,
+	type Id,
+	type ReleaseFilter,
+	type Sort,
+} from "../../../shared/logic";
+import { go, usePlace } from "../../../shared/navigation";
+
+type Mode = "albums" | "artists";
+type View = { mode: Mode; albumSort: Sort; artistSort: Sort; filter: ReleaseFilter };
+
+const DEFAULT_VIEW: View = { mode: "albums", albumSort: "shuffle", artistSort: "shuffle", filter: "all" };
+
+const SORT_LABELS: Record<Sort, string> = {
+	shuffle: "Shuffled",
+	"name-asc": "Album A–Z",
+	"name-desc": "Album Z–A",
+	"artist-asc": "Artist A–Z",
+	"artist-desc": "Artist Z–A",
+	"date-desc": "Newest first",
+	"date-asc": "Oldest first",
+};
+const ARTIST_SORTS: Sort[] = ["shuffle", "artist-asc", "artist-desc"];
+
+const FILTER_LABELS: Record<ReleaseFilter, string> = {
+	all: "All",
+	saved: "In Library",
+	album: "Albums",
+	ep: "EPs",
+	single: "Singles",
+	editions: "Editions",
+};
+
+const pick = <T,>(items: readonly T[]): T | undefined => items[Math.floor(Math.random() * items.length)];
+
+const SortSelect = ({ value, options, onChange }: { value: Sort; options: readonly Sort[]; onChange: (sort: Sort) => void }) => (
+	<select aria-label="Sort" value={value} onChange={(event) => onChange(event.target.value as Sort)}>
+		{options.map((sort) => (
+			<option key={sort} value={sort}>
+				{SORT_LABELS[sort]}
+			</option>
+		))}
+	</select>
+);
+
+const Discography = ({
+	artist,
+	saved,
+	filter,
+	refreshToken,
+	place,
+	onFilter,
+	actions,
+}: {
+	artist: Artist;
+	saved: Album[];
+	filter: ReleaseFilter;
+	refreshToken: number;
+	place: string;
+	onFilter: (filter: ReleaseFilter) => void;
+	actions: React.ReactNode;
+}) => {
+	const [albums, setAlbums] = React.useState<Album[]>();
+	const [error, setError] = React.useState("");
+	const [input, setInput] = React.useState("");
+	const query = useDebounced(input);
+	const lastToken = React.useRef(refreshToken);
+
+	React.useEffect(() => {
+		let current = true;
+		const force = lastToken.current !== refreshToken;
+		lastToken.current = refreshToken;
+		setError("");
+		loadDiscography(artist.id, force).then(
+			(next) => current && setAlbums(next),
+			(reason) => current && setError(reason instanceof Error ? reason.message : String(reason)),
+		);
+		return () => {
+			current = false;
+		};
+	}, [artist.id, refreshToken]);
+
+	const releases = React.useMemo(() => groupEditions(albums ?? [], saved), [albums, saved]);
+	const counts = React.useMemo(() => countFilters(releases), [releases]);
+	const visible = React.useMemo(() => {
+		const matches = searchMatcher(query);
+		return filterReleases(releases, filter).filter(({ title }) => matches(title));
+	}, [releases, filter, query]);
+
+	const summary = albums ? `${releases.length.toLocaleString()} releases` : "Loading discography";
+
+	return (
+		<>
+			<header className="rl-row">
+				<div className="rl-who">
+					<button className="rl-square" aria-label="All artists" title="All artists" onClick={() => void goToMode("artists")}>
+						<Icon svg={backIcon} />
+					</button>
+					{artist.picture && <img src={imageUrl(artist.picture)} alt="" />}
+					<div>
+						<h1>
+							<button title="Open the TIDAL page" onClick={() => openArtist(artist.id)}>
+								{artist.name} <Icon svg={outIcon} />
+							</button>
+						</h1>
+						<span className="rl-sub">{summary}</span>
+					</div>
+				</div>
+				<div className="rl-actions">
+					<button className="rl-main" onClick={() => playArtist(artist.id).catch(showError)}>
+						<Icon svg={playIcon} /> Play
+					</button>
+					{actions}
+				</div>
+			</header>
+			<div className="rl-row rl-filters">
+				<div className="rl-pills">
+					{RELEASE_FILTERS.map((key) => (
+						<button key={key} className={`rl-pill${filter === key ? " active" : ""}${counts[key] === 0 ? " empty" : ""}`} aria-pressed={filter === key} onClick={() => onFilter(key)}>
+							{FILTER_LABELS[key]} <small>{counts[key]}</small>
+						</button>
+					))}
+				</div>
+				<Search value={input} onChange={setInput} placeholder="Search releases" />
+			</div>
+			{error && <p className="rl-message">{error}</p>}
+			{!albums && !error && <Placeholders />}
+			{albums && visible.length === 0 && (
+				<Empty
+					text={releases.length === 0 ? "TIDAL lists no releases for this artist." : "No releases match."}
+					action={releases.length === 0 ? "Open the TIDAL page" : "Show all releases"}
+					onClick={() => {
+						if (releases.length === 0) return openArtist(artist.id);
+						setInput("");
+						onFilter("all");
+					}}
+				/>
+			)}
+			<Grid items={visible} place={place} resetKey={`${filter}|${query}`} render={(release) => <AlbumCard key={release.id} album={release} />} />
+		</>
+	);
+};
+
+const goToMode = (mode: Mode) => go(mode);
+export const goToArtist = (id: Id) => go(`artist/${encodeURIComponent(id)}`);
+
+const parsePlace = (hash: string): { mode: Mode; artistId?: string } => {
+	const [name, id] = hash.split("/");
+	if (name === "artist" && id) return { mode: "artists", artistId: decodeURIComponent(id) };
+	return { mode: name === "artists" ? "artists" : "albums" };
+};
+
+export const goToLastMode = () => {
+	cached<Partial<View>>("view", {})
+		.then(({ mode }) => goToMode(mode ?? "albums"))
+		.catch(showError);
+};
+
+const openArtistView = (artist: Artist) => void goToArtist(artist.id);
+
+/** Followed artists are known already; one reached through history after unfollowing is looked up. */
+const useArtist = (id: string | undefined, artists: Artist[]): Artist | undefined => {
+	const [fetched, setFetched] = React.useState<Artist>();
+	const known = id === undefined ? undefined : artists.find((artist) => String(artist.id) === id);
+	React.useEffect(() => {
+		if (id === undefined || known !== undefined) return;
+		let current = true;
+		fetchArtist(id).then((artist) => current && setFetched(artist), showError);
+		return () => {
+			current = false;
+		};
+	}, [id, known]);
+	return known ?? (fetched !== undefined && String(fetched.id) === id ? fetched : undefined);
+};
+
+export const RandomLibrary = () => {
+	const { hash, key } = usePlace();
+	const place = { ...parsePlace(hash), key };
+	const [ready, setReady] = React.useState(false);
+	const [view, setViewState] = React.useState(DEFAULT_VIEW);
+	const [albums, setAlbums] = React.useState<Album[]>([]);
+	const [artists, setArtists] = React.useState<Artist[]>([]);
+	const [status, setStatus] = React.useState("");
+	const [progress, setProgress] = React.useState<number>();
+	const [albumInput, setAlbumInput] = React.useState("");
+	const [artistInput, setArtistInput] = React.useState("");
+	const [refreshToken, setRefreshToken] = React.useState(0);
+	const [shuffles, setShuffles] = React.useState(0);
+	const page = React.useRef<HTMLDivElement>(null);
+	const albumQuery = useDebounced(albumInput);
+	const artistQuery = useDebounced(artistInput);
+	const artist = useArtist(place.artistId, artists);
+	const library = React.useRef({ albums, artists });
+	const refreshing = React.useRef<Promise<void>>(undefined);
+	library.current = { albums, artists };
+
+	const setView = React.useCallback((change: Partial<View>) => {
+		setViewState((current) => {
+			const next = { ...current, ...change };
+			remember("view", next).catch(showError);
+			return next;
+		});
+	}, []);
+
+	const arrange = React.useCallback((nextAlbums: Album[], nextArtists: Artist[]) => {
+		setAlbums(nextAlbums);
+		setArtists(nextArtists);
+		remember("albumOrder", nextAlbums.map(({ id }) => id)).catch(showError);
+		remember("artistOrder", nextArtists.map(({ id }) => id)).catch(showError);
+	}, []);
+
+	const refresh = React.useCallback(() => {
+		refreshing.current ??= (async () => {
+			setProgress(0);
+			try {
+				const [knownAlbums, knownArtists] = [await cached<Album[]>("albums", []), await cached<Artist[]>("artists", [])];
+				const nextAlbums = await refreshAlbums(knownAlbums, (done, total) => {
+					setStatus(`Loading albums, ${done.toLocaleString()} of ${total.toLocaleString()}`);
+					setProgress(done / total);
+				});
+				const nextArtists = await refreshArtists(knownArtists, (done, total) => {
+					setStatus(`Loading artists, ${done.toLocaleString()} of ${total.toLocaleString()}`);
+					setProgress(done / total);
+				});
+				const order = (items: { id: Id }[]) => items.map(({ id }) => id);
+				arrange(applyOrder(nextAlbums, order(library.current.albums)), applyOrder(nextArtists, order(library.current.artists)));
+				setStatus("");
+			} catch (error) {
+				setStatus(error instanceof Error ? error.message : String(error));
+			} finally {
+				refreshing.current = undefined;
+				setProgress(undefined);
+			}
+		})();
+		return refreshing.current;
+	}, [arrange]);
+
+	React.useEffect(() => {
+		let current = true;
+		(async () => {
+			const [savedAlbums, savedArtists, albumOrder, artistOrder, savedView] = await Promise.all([
+				cached<Album[]>("albums", []),
+				cached<Artist[]>("artists", []),
+				cached<Id[]>("albumOrder", []),
+				cached<Id[]>("artistOrder", []),
+				cached<Partial<View>>("view", {}),
+			]);
+			if (!current) return;
+			setAlbums(applyOrder(savedAlbums, albumOrder));
+			setArtists(applyOrder(savedArtists, artistOrder));
+			setViewState({ ...DEFAULT_VIEW, ...savedView });
+			setReady(true);
+			await refresh();
+		})().catch(showError);
+		const onChange = () => void refresh();
+		const onSaved = (event: Event) => {
+			const album = (event as CustomEvent<Album>).detail;
+			setAlbums((known) => (known.some(({ id }) => id === album.id) ? known : [album, ...known]));
+		};
+		libraryChanged.addEventListener("change", onChange);
+		albumSaved.addEventListener("saved", onSaved);
+		return () => {
+			current = false;
+			libraryChanged.removeEventListener("change", onChange);
+			albumSaved.removeEventListener("saved", onSaved);
+		};
+	}, [refresh]);
+
+	const visibleAlbums = React.useMemo(() => {
+		const matches = searchMatcher(albumQuery);
+		return sortAlbums(albums, view.albumSort).filter(({ title, artist }) => matches(`${title} ${artist}`));
+	}, [albums, albumQuery, view.albumSort]);
+	const visibleArtists = React.useMemo(() => {
+		const matches = searchMatcher(artistQuery);
+		return sortArtists(artists, view.artistSort).filter(({ name }) => matches(name));
+	}, [artists, artistQuery, view.artistSort]);
+
+	React.useEffect(() => {
+		if (ready && view.mode !== place.mode) setView({ mode: place.mode });
+	}, [ready, place.mode, view.mode, setView]);
+
+	const inArtist = place.artistId !== undefined;
+	const inAlbums = place.mode === "albums" && !inArtist;
+	const visible = inAlbums ? visibleAlbums : visibleArtists;
+	const searching = inAlbums ? albumQuery : artistQuery;
+	const firstLoad = !ready || (progress !== undefined && (inAlbums ? albums : artists).length === 0);
+	const refreshAll = () => {
+		if (inArtist) setRefreshToken((token) => token + 1);
+		void refresh();
+	};
+
+	const shuffleGrid = () => {
+		if (inAlbums) {
+			if (view.albumSort !== "shuffle") setView({ albumSort: "shuffle" });
+			arrange(shuffle(albums), artists);
+		} else {
+			if (view.artistSort !== "shuffle") setView({ artistSort: "shuffle" });
+			arrange(albums, shuffle(artists));
+		}
+		setShuffles((value) => value + 1);
+		page.current?.scrollIntoView({ block: "start" });
+	};
+	const randomArtist = () => {
+		const pool = inArtist ? artists : visibleArtists;
+		const others = pool.filter(({ id }) => String(id) !== place.artistId);
+		const next = pick(others.length > 0 ? others : pool);
+		if (next !== undefined) openArtistView(next);
+	};
+	const randomAlbum = () => {
+		const album = pick(visibleAlbums);
+		if (album) void openAlbum(album.id);
+	};
+
+	const upkeep = (
+		<>
+			<RefreshButton busy={progress !== undefined} onClick={refreshAll} />
+			<SettingsButton />
+		</>
+	);
+
+	if (inArtist) {
+		return (
+			<EditionsMenu>
+				<div className="rl-page" ref={page}>
+					<ProgressLine progress={progress} />
+					{artist ? (
+						<Discography
+							key={place.key}
+							artist={artist}
+							place={place.key}
+							saved={albums}
+							filter={view.filter}
+							refreshToken={refreshToken}
+							onFilter={(filter) => setView({ filter })}
+							actions={
+								<>
+									<button disabled={artists.length === 0} onClick={randomArtist}>
+										<Icon svg={shuffleIcon} /> Random artist
+									</button>
+									{upkeep}
+								</>
+							}
+						/>
+					) : (
+						<Placeholders />
+					)}
+				</div>
+			</EditionsMenu>
+		);
+	}
+
+	return (
+		<div className="rl-page" ref={page}>
+			<ProgressLine progress={progress} />
+			<header className="rl-row">
+				<div className="rl-name">
+					<h1>Random Library</h1>
+					<div className="rl-modes">
+						{(["albums", "artists"] as const).map((mode) => (
+							<button key={mode} className={place.mode === mode ? "active" : ""} aria-pressed={place.mode === mode} onClick={() => void goToMode(mode)}>
+								{mode === "albums" ? "Albums" : "Artists"}
+							</button>
+						))}
+					</div>
+				</div>
+				<div className="rl-actions">
+					<button className="rl-main" disabled={visible.length === 0} onClick={shuffleGrid}>
+						<Icon svg={shuffleIcon} /> Shuffle
+					</button>
+					<button disabled={visible.length === 0} onClick={inAlbums ? randomAlbum : randomArtist}>
+						{inAlbums ? "Random album" : "Random artist"}
+					</button>
+					{upkeep}
+				</div>
+			</header>
+			<div className="rl-row rl-find">
+				{inAlbums ? (
+					<>
+						<Search value={albumInput} onChange={setAlbumInput} placeholder="Search albums or artists" />
+						<SortSelect value={view.albumSort} options={SORTS} onChange={(albumSort) => setView({ albumSort })} />
+					</>
+				) : (
+					<>
+						<Search value={artistInput} onChange={setArtistInput} placeholder="Search artists" />
+						<SortSelect value={view.artistSort} options={ARTIST_SORTS} onChange={(artistSort) => setView({ artistSort })} />
+					</>
+				)}
+				<span className="rl-sub">{status || `${visible.length.toLocaleString()} ${inAlbums ? "albums" : "artists"}`}</span>
+			</div>
+			{firstLoad && <Placeholders />}
+			{!firstLoad && visible.length === 0 && searching && (
+				<Empty text={`Nothing matches "${inAlbums ? albumInput : artistInput}".`} action="Clear search" onClick={() => (inAlbums ? setAlbumInput("") : setArtistInput(""))} />
+			)}
+			{!firstLoad && visible.length === 0 && !searching && (
+				<Empty text={inAlbums ? "You haven't saved any albums on TIDAL yet." : "You don't follow any artists on TIDAL yet."} action="Refresh" onClick={refreshAll} />
+			)}
+			{inAlbums ? (
+				<Grid
+					key={place.key}
+					place={place.key}
+					items={visibleAlbums}
+					resetKey={`${albumQuery}|${view.albumSort}|${shuffles}`}
+					render={(album) => <AlbumCard key={album.id} album={album} />}
+				/>
+			) : (
+				<Grid
+					key={place.key}
+					place={place.key}
+					items={visibleArtists}
+					resetKey={`${artistQuery}|${view.artistSort}|${shuffles}`}
+					render={(item) => <ArtistCard key={item.id} artist={item} onSelect={openArtistView} />}
+				/>
+			)}
+		</div>
+	);
+};

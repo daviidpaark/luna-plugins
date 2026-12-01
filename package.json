@@ -1,0 +1,27 @@
+{
+	"name": "luna-plugins",
+	"version": "0.1.0",
+	"description": "Random Library, Release List and Library Badges for TIDAL",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@12.18.0",
+	"scripts": {
+		"build": "rimraf ./dist && tsx esbuild.config.ts",
+		"serve": "http-server ./dist -a 127.0.0.1 -p 3000 -s --cors -c-1",
+		"watch": "concurrently \"pnpm:build --watch\" pnpm:serve",
+		"check": "node check.mjs"
+	},
+	"devDependencies": {
+		"@types/node": "^25.0.9",
+		"@types/react": "^19.2.8",
+		"@types/react-dom": "^19.2.3",
+		"concurrently": "^9.2.1",
+		"http-server": "^14.1.1",
+		"luna": "github:Inrixia/TidaLuna#f6bb983f2df55533db1ac3fe52ca21a93e4c7fa2",
+		"oby": "^15.1.2",
+		"rimraf": "^6.1.2",
+		"tsx": "^4.21.0",
+		"typescript": "^5.9.3"
+	}
+}

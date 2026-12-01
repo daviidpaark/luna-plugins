@@ -1,0 +1,10 @@
+{
+	"name": "library-badges",
+	"description": "Shows which albums and artists are in your own libraries, with links to get what's missing",
+	"author": {
+		"name": "daviidpaark",
+		"url": "https://github.com/daviidpaark"
+	},
+	"main": "./src/index.tsx",
+	"type": "module"
+}

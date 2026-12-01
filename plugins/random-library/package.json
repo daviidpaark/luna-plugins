@@ -1,0 +1,10 @@
+{
+	"name": "random-library",
+	"description": "Your saved TIDAL albums in a shuffled, searchable grid",
+	"author": {
+		"name": "daviidpaark",
+		"url": "https://github.com/daviidpaark"
+	},
+	"main": "./src/index.tsx",
+	"type": "module"
+}
