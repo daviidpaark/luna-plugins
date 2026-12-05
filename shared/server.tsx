@@ -30,18 +30,19 @@ const toEntry = (album: Album) => ({
 });
 
 /** Sends a snapshot when an address is set and it changed since the last push; `notify` reports the outcome. */
-const push = async (path: "library" | "releases", snapshot: object, count: string, notify: boolean) => {
+const push = async (path: "library" | "releases", snapshot: object, count: string, notify: boolean, dedupeKey?: string) => {
 	const base = serverUrl();
 	if (!base) {
 		if (notify) Messager.Warn("Set the Streaming Library sync address first");
 		return;
 	}
 	const body = JSON.stringify(snapshot);
-	if (!notify && lastBody[path] === body) return;
+	const key = dedupeKey ?? body;
+	if (!notify && lastBody[path] === key) return;
 	try {
 		const { status, text } = await putSnapshot(`${base}/api/${path}`, body);
 		if (status !== 200) throw new Error(status === 405 ? "This is the read-only address. Use the sync port." : `HTTP ${status} ${text}`.trim());
-		lastBody[path] = body;
+		lastBody[path] = key;
 		if (notify) Messager.Info(`Sent ${count} to Streaming Library`);
 	} catch (error) {
 		console.warn("[Streaming Library] push failed:", error);
@@ -61,16 +62,17 @@ export const pushLibrary = (albums: readonly Album[], artists: readonly Artist[]
 	);
 
 /** Albums that aren't out yet go to Coming Soon. */
-export const pushReleases = (releases: readonly (Album & { waiting?: boolean })[], notify = false) =>
-	push(
+export const pushReleases = (releases: readonly (Album & { waiting?: boolean })[], notify = false) => {
+	const items = releases.filter((release) => !release.waiting).map(toEntry);
+	const preReleases = releases.filter((release) => release.waiting).map(toEntry);
+	return push(
 		"releases",
-		{
-			items: releases.filter((release) => !release.waiting).map(toEntry),
-			sync: { preReleases: releases.filter((release) => release.waiting).map(toEntry), preReleaseCheckedAt: Date.now() },
-		},
+		{ items, sync: { preReleases, preReleaseCheckedAt: Date.now() } },
 		`${releases.length.toLocaleString()} releases`,
 		notify,
+		JSON.stringify({ items, preReleases }),
 	);
+};
 
 export const ServerSettings = ({ onSync }: { onSync: () => Promise<unknown> }) => {
 	const [url, setUrl] = React.useState(settings.url);

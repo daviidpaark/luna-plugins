@@ -17,7 +17,11 @@ export const showError = (error: unknown) => Messager.Error(error instanceof Err
 export const Icon = ({ svg }: { svg: string }) => <span className="rl-icon" dangerouslySetInnerHTML={{ __html: svg }} />;
 
 const dates = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
-const showDate = (released: string) => (/^\d{4}-\d{2}-\d{2}$/.test(released) ? dates.format(new Date(released)) : released);
+const showDate = (released: string) => {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(released)) return released;
+	const date = new Date(released);
+	return Number.isNaN(date.getTime()) ? released : dates.format(date);
+};
 
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
 

@@ -20,7 +20,9 @@ const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "nume
 const fullDay = new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 
 export const dayTitle = (day: string, today: string): string => {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return day || "Unknown date";
 	const date = atMidday(day);
+	if (Number.isNaN(date.getTime())) return day || "Unknown date";
 	const ago = Math.round((atMidday(today).getTime() - date.getTime()) / DAY);
 	if (ago === 0) return `Today, ${shortDay.format(date)}`;
 	if (ago === 1) return `Yesterday, ${shortDay.format(date)}`;
@@ -55,7 +57,7 @@ export const toSections = (entries: readonly Entry[], oldestFirst: boolean, toda
 	}
 	const sign = oldestFirst ? 1 : -1;
 	return [...days]
-		.sort(([a], [b]) => sign * a.localeCompare(b))
+		.sort(([a], [b]) => (!a || !b ? Number(!a) - Number(!b) : sign * a.localeCompare(b)))
 		.map(([day, items]) => ({
 			title: dayTitle(day, today),
 			summary: summarize(items),
