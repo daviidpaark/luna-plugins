@@ -147,6 +147,32 @@ export const groupEditions = (albums: readonly Album[], saved: readonly Album[])
 	return releases.sort((a, b) => b.released.localeCompare(a.released));
 };
 
+/** Releases by followed artists from Release List's catalog, each artist's editions of one title merged. */
+export const discoverReleases = (catalog: readonly Album[], saved: readonly Album[]): Release[] => {
+	const byArtist = new Map<Id, Album[]>();
+	for (const album of catalog) {
+		const key = album.artistId ?? album.artist;
+		const list = byArtist.get(key);
+		if (list) list.push(album);
+		else byArtist.set(key, [album]);
+	}
+	return [...byArtist.values()].flatMap((albums) => groupEditions(albums, saved));
+};
+
+/** Shuffle that gives every artist equal weight: each artist's Nth release of a type lands in round N. */
+export const shuffleByArtist = <T extends Album>(items: readonly T[]): T[] => {
+	const rounds = new Map<string, number>();
+	return shuffle(items)
+		.map((item) => {
+			const key = `${item.artistId ?? item.artist}|${item.type}`;
+			const round = rounds.get(key) ?? 0;
+			rounds.set(key, round + 1);
+			return { item, round };
+		})
+		.sort((a, b) => a.round - b.round)
+		.map(({ item }) => item);
+};
+
 export const countFilters = (releases: readonly Release[]): Record<ReleaseFilter, number> => {
 	const counts = { all: releases.length, saved: 0, album: 0, ep: 0, single: 0, editions: 0 };
 	for (const release of releases) {

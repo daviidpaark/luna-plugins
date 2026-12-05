@@ -25,7 +25,8 @@ Random Library and Release List add an entry below **Albums** in TIDAL's sidebar
 
 - **Release List** covers the last 180 days. The first sync takes a few minutes with thousands of followed artists; later ones read only what changed. It refreshes once a day when opened.
 - **Coming Soon:** TIDAL often gives a release a later date than the day it came out. A release counts as out once all of its tracks can be played, and is listed on the day that was noticed, or about when it was uploaded.
-- **Library Badges** has no servers set up at first. Add yours in its settings.
+- **Library Badges** has no servers set up at first. Add yours in its settings. A [Streaming Library](https://github.com/daviidpaark/streaming-library) container for Tidal adds a Tidal badge for albums you saved and artists you follow.
+- **Streaming Library:** Random Library and Release List can send what they load to a Streaming Library container with `PROVIDER=tidal`, so you can browse it from a phone. Enter its sync port address (for example `http://192.168.1.100:8091`) in either plugin's settings and press **Sync now**; after that they send on each refresh. They send from TIDAL's Node side, so plain `http` LAN addresses work.
 
 ## Develop
 

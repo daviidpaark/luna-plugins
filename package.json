@@ -1,6 +1,6 @@
 {
 	"name": "luna-plugins",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Random Library, Release List and Library Badges for TIDAL",
 	"license": "MIT",
 	"private": true,

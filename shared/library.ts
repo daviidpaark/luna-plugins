@@ -96,6 +96,12 @@ const refreshFavorites = async <R, T extends Saved>(
 	return save([...fresh, ...rest]);
 };
 
+/** Release List's catalog, without the albums that aren't out yet; empty until Release List has synced. */
+export const loadReleaseCatalog = async (): Promise<Album[]> => {
+	const catalog = await ReactiveStore.getStore("release-list").get<{ releases: (Album & { waiting?: boolean })[] }>("catalog");
+	return (catalog?.releases ?? []).filter((release) => !release.waiting);
+};
+
 export const cached = async <T>(key: string, fallback: T): Promise<T> => (await store.get<T>(key)) ?? fallback;
 export const remember = <T>(key: string, value: T) => store.set(key, value);
 

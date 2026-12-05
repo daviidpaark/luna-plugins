@@ -5,6 +5,13 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-05
+
+### Added
+- **Random Library:** A Discover tab of releases by the artists you follow that aren't in your collection, from Release List's releases. It shuffles so every artist gets an equal turn, filters by type (albums and EPs at first), can show what you've saved, and picks a random release.
+- **Streaming Library:** Random Library and Release List can send what they load to a [Streaming Library](https://github.com/daviidpaark/streaming-library) container for Tidal, which serves them as a website for your phone. Set its sync address in either plugin's settings; Random Library sends saved albums and followed artists after each refresh, and Release List its feed after each sync, with albums that aren't out yet as Coming Soon.
+- **Release List:** A Catalog depth setting (90 days, 180 days, 1 year, All time). All time loads every followed artist's whole discography, so Discover and Streaming Library get everything; the feed still shows up to 180 days.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

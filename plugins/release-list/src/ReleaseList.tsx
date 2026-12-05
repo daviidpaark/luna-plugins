@@ -8,6 +8,7 @@ import { checkIcon, chevronIcon } from "../../../shared/icons";
 import { albumSaved, cached, libraryChanged, refreshAlbums, refreshArtists } from "../../../shared/library";
 import { RELEASE_TYPES, savedIndex, searchMatcher, type Album, type Artist, type ReleaseType } from "../../../shared/logic";
 import { usePlace } from "../../../shared/navigation";
+import { pushReleases } from "../../../shared/server";
 import { loadCatalog, readView, sync, WINDOW_DAYS, writeView, type Catalog } from "./catalog";
 import { countTypes, DAY, isoDay, splitUpcoming, takeFirst, toSections, uniqueEntries, type Entry } from "./feed";
 
@@ -79,6 +80,7 @@ export const ReleaseList = () => {
 					setCatalog((current) => ({ ...current, releases })),
 				);
 				setCatalog(result.catalog);
+				pushReleases(result.catalog.releases);
 				setStatus(result.failed > 0 ? `${result.failed.toLocaleString()} artists couldn't be checked` : "");
 				if (result.added > 0) Messager.Info(`Release List: ${countReleases(result.added)} added`);
 			} catch (error) {

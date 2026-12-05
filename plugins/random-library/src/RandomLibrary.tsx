@@ -9,6 +9,7 @@ import {
 	fetchArtist,
 	libraryChanged,
 	loadDiscography,
+	loadReleaseCatalog,
 	openAlbum,
 	openArtist,
 	playArtist,
@@ -19,26 +20,41 @@ import {
 import {
 	applyOrder,
 	countFilters,
+	discoverReleases,
 	filterReleases,
 	groupEditions,
 	RELEASE_FILTERS,
+	RELEASE_TYPES,
 	searchMatcher,
 	shuffle,
+	shuffleByArtist,
 	sortAlbums,
 	sortArtists,
 	SORTS,
 	type Album,
 	type Artist,
 	type Id,
+	type Release,
 	type ReleaseFilter,
+	type ReleaseType,
 	type Sort,
 } from "../../../shared/logic";
 import { go, usePlace } from "../../../shared/navigation";
+import { pushLibrary } from "../../../shared/server";
 
-type Mode = "albums" | "artists";
-type View = { mode: Mode; albumSort: Sort; artistSort: Sort; filter: ReleaseFilter };
+type Mode = "albums" | "artists" | "discover";
+type View = { mode: Mode; albumSort: Sort; artistSort: Sort; filter: ReleaseFilter; discoverSort: Sort; discoverTypes: ReleaseType[]; discoverSaved: boolean };
 
-const DEFAULT_VIEW: View = { mode: "albums", albumSort: "shuffle", artistSort: "shuffle", filter: "all" };
+const DEFAULT_VIEW: View = {
+	mode: "albums",
+	albumSort: "shuffle",
+	artistSort: "shuffle",
+	filter: "all",
+	discoverSort: "shuffle",
+	discoverTypes: ["album", "ep"],
+	discoverSaved: false,
+};
+const MODE_LABELS: Record<Mode, string> = { albums: "Albums", artists: "Artists", discover: "Discover" };
 
 const SORT_LABELS: Record<Sort, string> = {
 	shuffle: "Shuffled",
@@ -176,7 +192,7 @@ export const goToArtist = (id: Id) => go(`artist/${encodeURIComponent(id)}`);
 const parsePlace = (hash: string): { mode: Mode; artistId?: string } => {
 	const [name, id] = hash.split("/");
 	if (name === "artist" && id) return { mode: "artists", artistId: decodeURIComponent(id) };
-	return { mode: name === "artists" ? "artists" : "albums" };
+	return { mode: name === "artists" || name === "discover" ? name : "albums" };
 };
 
 export const goToLastMode = () => {
@@ -215,6 +231,9 @@ export const RandomLibrary = () => {
 	const [artistInput, setArtistInput] = React.useState("");
 	const [refreshToken, setRefreshToken] = React.useState(0);
 	const [shuffles, setShuffles] = React.useState(0);
+	const [catalog, setCatalog] = React.useState<Album[]>();
+	const [discoverInput, setDiscoverInput] = React.useState("");
+	const discoverQuery = useDebounced(discoverInput);
 	const page = React.useRef<HTMLDivElement>(null);
 	const albumQuery = useDebounced(albumInput);
 	const artistQuery = useDebounced(artistInput);
@@ -254,6 +273,7 @@ export const RandomLibrary = () => {
 				const order = (items: { id: Id }[]) => items.map(({ id }) => id);
 				arrange(applyOrder(nextAlbums, order(library.current.albums)), applyOrder(nextArtists, order(library.current.artists)));
 				setStatus("");
+				pushLibrary(nextAlbums, nextArtists);
 			} catch (error) {
 				setStatus(error instanceof Error ? error.message : String(error));
 			} finally {
@@ -304,22 +324,60 @@ export const RandomLibrary = () => {
 		return sortArtists(artists, view.artistSort).filter(({ name }) => matches(name));
 	}, [artists, artistQuery, view.artistSort]);
 
+	// Discover reads Release List's catalog each time it opens, so it follows Release List's syncs without asking TIDAL
+	React.useEffect(() => {
+		if (place.mode !== "discover") return;
+		let current = true;
+		loadReleaseCatalog().then((next) => current && setCatalog(next), showError);
+		return () => {
+			current = false;
+		};
+	}, [place.mode, refreshToken]);
+
+	const discoverPool = React.useMemo(() => discoverReleases(catalog ?? [], albums), [catalog, albums]);
+	// The shuffled order comes from the catalog alone, so saving a release doesn't reshuffle the grid
+	const discoverOrder = React.useMemo(() => new Map(shuffleByArtist(catalog ?? []).map(({ id }, at) => [id, at])), [catalog, shuffles]);
+	const discoverCounts = React.useMemo(() => {
+		const counts = { album: 0, ep: 0, single: 0, saved: 0 };
+		for (const release of discoverPool) {
+			if (view.discoverSaved || !release.isSaved) counts[release.type]++;
+			if (release.isSaved && view.discoverTypes.includes(release.type)) counts.saved++;
+		}
+		return counts;
+	}, [discoverPool, view.discoverSaved, view.discoverTypes]);
+	const visibleDiscover = React.useMemo(() => {
+		const matches = searchMatcher(discoverQuery);
+		const list = discoverPool.filter(
+			(release) => view.discoverTypes.includes(release.type) && (view.discoverSaved || !release.isSaved) && matches(`${release.title} ${release.artist}`),
+		);
+		if (view.discoverSort !== "shuffle") return sortAlbums(list, view.discoverSort) as Release[];
+		const placeOf = (release: Release) => Math.min(...release.editions.map(({ id }) => discoverOrder.get(id) ?? Infinity));
+		return list.sort((a, b) => placeOf(a) - placeOf(b));
+	}, [discoverPool, discoverOrder, discoverQuery, view.discoverTypes, view.discoverSaved, view.discoverSort]);
+
 	React.useEffect(() => {
 		if (ready && view.mode !== place.mode) setView({ mode: place.mode });
 	}, [ready, place.mode, view.mode, setView]);
 
 	const inArtist = place.artistId !== undefined;
 	const inAlbums = place.mode === "albums" && !inArtist;
-	const visible = inAlbums ? visibleAlbums : visibleArtists;
-	const searching = inAlbums ? albumQuery : artistQuery;
-	const firstLoad = !ready || (progress !== undefined && (inAlbums ? albums : artists).length === 0);
+	const inDiscover = place.mode === "discover";
+	const visible = inAlbums ? visibleAlbums : inDiscover ? visibleDiscover : visibleArtists;
+	const searching = inAlbums ? albumQuery : inDiscover ? discoverQuery : artistQuery;
+	const firstLoad = !ready || (inDiscover ? catalog === undefined : progress !== undefined && (inAlbums ? albums : artists).length === 0);
 	const refreshAll = () => {
-		if (inArtist) setRefreshToken((token) => token + 1);
+		if (inArtist || inDiscover) setRefreshToken((token) => token + 1);
 		void refresh();
+	};
+	const toggleType = (type: ReleaseType) => {
+		const on = view.discoverTypes.includes(type);
+		setView({ discoverTypes: RELEASE_TYPES.filter((each) => (each === type ? !on : view.discoverTypes.includes(each))) });
 	};
 
 	const shuffleGrid = () => {
-		if (inAlbums) {
+		if (inDiscover) {
+			if (view.discoverSort !== "shuffle") setView({ discoverSort: "shuffle" });
+		} else if (inAlbums) {
 			if (view.albumSort !== "shuffle") setView({ albumSort: "shuffle" });
 			arrange(shuffle(albums), artists);
 		} else {
@@ -338,6 +396,18 @@ export const RandomLibrary = () => {
 	const randomAlbum = () => {
 		const album = pick(visibleAlbums);
 		if (album) void openAlbum(album.id);
+	};
+	/** A random artist first, so a large discography isn't favored, then one of their releases. */
+	const randomRelease = () => {
+		const byArtist = new Map<Id, Release[]>();
+		for (const release of visibleDiscover) {
+			const key = release.artistId ?? release.artist;
+			const list = byArtist.get(key);
+			if (list) list.push(release);
+			else byArtist.set(key, [release]);
+		}
+		const release = pick(pick([...byArtist.values()]) ?? []);
+		if (release) void openAlbum(release.id);
 	};
 
 	const upkeep = (
@@ -385,9 +455,9 @@ export const RandomLibrary = () => {
 				<div className="rl-name">
 					<h1>Random Library</h1>
 					<div className="rl-modes">
-						{(["albums", "artists"] as const).map((mode) => (
+						{(["albums", "artists", "discover"] as const).map((mode) => (
 							<button key={mode} className={place.mode === mode ? "active" : ""} aria-pressed={place.mode === mode} onClick={() => void goToMode(mode)}>
-								{mode === "albums" ? "Albums" : "Artists"}
+								{MODE_LABELS[mode]}
 							</button>
 						))}
 					</div>
@@ -396,8 +466,8 @@ export const RandomLibrary = () => {
 					<button className="rl-main" disabled={visible.length === 0} onClick={shuffleGrid}>
 						<Icon svg={shuffleIcon} /> Shuffle
 					</button>
-					<button disabled={visible.length === 0} onClick={inAlbums ? randomAlbum : randomArtist}>
-						{inAlbums ? "Random album" : "Random artist"}
+					<button disabled={visible.length === 0} onClick={inAlbums ? randomAlbum : inDiscover ? randomRelease : randomArtist}>
+						{inAlbums ? "Random album" : inDiscover ? "Random release" : "Random artist"}
 					</button>
 					{upkeep}
 				</div>
@@ -408,22 +478,72 @@ export const RandomLibrary = () => {
 						<Search value={albumInput} onChange={setAlbumInput} placeholder="Search albums or artists" />
 						<SortSelect value={view.albumSort} options={SORTS} onChange={(albumSort) => setView({ albumSort })} />
 					</>
+				) : inDiscover ? (
+					<>
+						<Search value={discoverInput} onChange={setDiscoverInput} placeholder="Search releases or artists" />
+						<SortSelect value={view.discoverSort} options={SORTS} onChange={(discoverSort) => setView({ discoverSort })} />
+					</>
 				) : (
 					<>
 						<Search value={artistInput} onChange={setArtistInput} placeholder="Search artists" />
 						<SortSelect value={view.artistSort} options={ARTIST_SORTS} onChange={(artistSort) => setView({ artistSort })} />
 					</>
 				)}
-				<span className="rl-sub">{status || `${visible.length.toLocaleString()} ${inAlbums ? "albums" : "artists"}`}</span>
+				<span className="rl-sub">
+					{status || `${visible.length.toLocaleString()} ${inAlbums ? "albums" : inDiscover ? (view.discoverSaved ? "releases" : "unsaved releases") : "artists"}`}
+				</span>
 			</div>
+			{inDiscover && (
+				<div className="rl-row rl-filters">
+					<div className="rl-pills">
+						{RELEASE_TYPES.map((type) => {
+							const on = view.discoverTypes.includes(type);
+							return (
+								<button key={type} className={`rl-pill${on ? " active" : ""}${discoverCounts[type] === 0 ? " empty" : ""}`} aria-pressed={on} onClick={() => toggleType(type)}>
+									{FILTER_LABELS[type]} <small>{discoverCounts[type]}</small>
+								</button>
+							);
+						})}
+						<button
+							className={`rl-pill${view.discoverSaved ? " active" : ""}`}
+							aria-pressed={view.discoverSaved}
+							title={`${view.discoverSaved ? "Hide" : "Show"} releases already in your collection`}
+							onClick={() => setView({ discoverSaved: !view.discoverSaved })}
+						>
+							{FILTER_LABELS.saved} <small>{discoverCounts.saved}</small>
+						</button>
+					</div>
+				</div>
+			)}
 			{firstLoad && <Placeholders />}
 			{!firstLoad && visible.length === 0 && searching && (
-				<Empty text={`Nothing matches "${inAlbums ? albumInput : artistInput}".`} action="Clear search" onClick={() => (inAlbums ? setAlbumInput("") : setArtistInput(""))} />
+				<Empty
+					text={`Nothing matches "${inAlbums ? albumInput : inDiscover ? discoverInput : artistInput}".`}
+					action="Clear search"
+					onClick={() => (inAlbums ? setAlbumInput("") : inDiscover ? setDiscoverInput("") : setArtistInput(""))}
+				/>
 			)}
-			{!firstLoad && visible.length === 0 && !searching && (
+			{!firstLoad && visible.length === 0 && !searching && inDiscover && (
+				catalog?.length === 0 ? (
+					<Empty text="Discover is built from Release List's releases. Open Release List and let it sync, then refresh here." action="Refresh" onClick={refreshAll} />
+				) : (
+					<Empty text="No releases of these types." action="Show all types" onClick={() => setView({ discoverTypes: [...RELEASE_TYPES] })} />
+				)
+			)}
+			{!firstLoad && visible.length === 0 && !searching && !inDiscover && (
 				<Empty text={inAlbums ? "You haven't saved any albums on TIDAL yet." : "You don't follow any artists on TIDAL yet."} action="Refresh" onClick={refreshAll} />
 			)}
-			{inAlbums ? (
+			{inDiscover ? (
+				<EditionsMenu>
+					<Grid
+						key={place.key}
+						place={place.key}
+						items={visibleDiscover}
+						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${shuffles}`}
+						render={(release) => <AlbumCard key={release.id} album={release} />}
+					/>
+				</EditionsMenu>
+			) : inAlbums ? (
 				<Grid
 					key={place.key}
 					place={place.key}

@@ -5,10 +5,13 @@ import type { Progress } from "../../../shared/library";
 import type { Artist, Id, ReleaseType } from "../../../shared/logic";
 import { DAY, isoDay, type Entry } from "./feed";
 
-export type Catalog = { at: number; releases: Entry[] };
+/** `depth` is how many days back the releases were read (0 for all of them). */
+export type Catalog = { at: number; releases: Entry[]; depth?: number };
 export type SyncResult = { catalog: Catalog; added: number; failed: number };
 
 export const WINDOW_DAYS = 180;
+/** How far back a sync reads, in days; 0 reads every release, which Random Library's Discover uses. */
+export const DEPTHS = [90, 180, 365, 0];
 const BATCH = 20;
 const CONCURRENCY = 3;
 /** TIDAL includes this many of an artist's releases, newest first. */
@@ -91,7 +94,7 @@ const basics = (album: Resource) => ({
 type Found = { album: Resource; via: Id[] };
 
 /** Every followed artist's releases since `cutoff`, 20 artists to a request. Reading back stops at releases in `known`. */
-const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlySet<string>, onProgress: Progress) => {
+const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlySet<string>, maxPages: number, onProgress: Progress) => {
 	const found = new Map<string, Found>();
 	/** Artists whose older releases weren't read. */
 	const partial = new Set<string>();
@@ -104,7 +107,7 @@ const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlyS
 	};
 	const scanRest = async (artistId: string) => {
 		let cursor: string | undefined;
-		for (let page = 0; page < EXTRA_PAGES; page++) {
+		for (let page = 0; page < maxPages; page++) {
 			const document = await get("/artists/{id}/relationships/albums", { include: ["albums"], ...(cursor && { "page[cursor]": cursor }) }, artistId);
 			const albums = (document.included ?? []).filter(({ type }) => type === "albums");
 			for (const album of albums) note(artistId, album);
@@ -189,11 +192,17 @@ export const loadCatalog = async (): Promise<Catalog> => (await store.get<Catalo
 
 export const clearCatalog = () => store.del("catalog");
 
+export const loadDepth = async (): Promise<number> => (await store.get<number>("depth")) ?? WINDOW_DAYS;
+export const saveDepth = (days: number) => store.set("depth", days);
+
 export const sync = async (artists: readonly Artist[], onScan: Progress, onDescribe: Progress, onPartial: (releases: Entry[]) => void): Promise<SyncResult> => {
-	const before = await loadCatalog();
-	const cutoff = isoDay(Date.now() - WINDOW_DAYS * DAY);
+	const [before, depth] = await Promise.all([loadCatalog(), loadDepth()]);
+	const cutoff = depth > 0 ? isoDay(Date.now() - depth * DAY) : "";
+	// A new depth reads every artist from the start once, since what lies beyond the old one was never read
+	const resume = before.at > 0 && (before.depth ?? WINDOW_DAYS) === depth;
+	const maxPages = depth > 0 ? EXTRA_PAGES * Math.ceil(depth / WINDOW_DAYS) : Infinity;
 	const known = new Map(before.releases.map((entry) => [String(entry.id), entry]));
-	const { found, partial, failed } = await scan(artists, cutoff, new Set(before.at > 0 ? known.keys() : []), onScan);
+	const { found, partial, failed } = await scan(artists, cutoff, new Set(resume ? known.keys() : []), maxPages, onScan);
 	if (artists.length > 0 && failed.size === artists.length) throw new Error("TIDAL didn't answer. Try again later.");
 	const today = isoDay(Date.now());
 	const isOut = await findOut([...found.values()], today);
@@ -219,10 +228,10 @@ export const sync = async (artists: readonly Artist[], onScan: Progress, onDescr
 		const releases = [...date(entries), ...kept];
 		onPartial(releases);
 		// A sync cut short by closing TIDAL picks up from here
-		store.set<Catalog>("catalog", { at: before.at, releases }).catch(console.error);
+		store.set<Catalog>("catalog", { at: before.at, releases, depth: before.depth }).catch(console.error);
 	});
 	const fresh = date(described);
-	const catalog: Catalog = { at: failed.size > 0 ? before.at : Date.now(), releases: [...fresh, ...kept] };
+	const catalog: Catalog = { at: failed.size > 0 ? before.at : Date.now(), releases: [...fresh, ...kept], depth: failed.size > 0 ? before.depth : depth };
 	await store.set("catalog", catalog);
 	return { catalog, added: before.releases.length === 0 ? 0 : fresh.length, failed: failed.size };
 };
