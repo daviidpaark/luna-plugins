@@ -5,6 +5,12 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-05
+
+### Fixed
+- **Random Library & Release List:** Fixed Discover freezing and scroll chugging on large catalogs by separating edition grouping and artist-balanced shuffling from saved-library flagging, skipping full IndexedDB catalog reads on tab switches via lightweight catalog metadata, preloading smaller chunks (30 cards) ahead of TIDAL's scroll container with a reused observer and without triggering layout measurements on vertical growth, caching formatted card dates, throttling Release List sync checkpoints and UI updates, skipping Streaming Library snapshot serialization when unconfigured or unchanged, and deferring off-screen card layout.
+- **Library Badges:** Bundled `library-badges` 0.2.5 performance improvements.
+
 ## [0.1.3] - 2026-12-05
 
 ### Fixed

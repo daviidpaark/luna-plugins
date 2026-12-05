@@ -6,7 +6,7 @@ import { AlbumCard, Icon, Placeholders, showError, useChunks } from "../../../sh
 import { Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
 import { checkIcon, chevronIcon } from "../../../shared/icons";
 import { albumSaved, cached, libraryChanged, refreshAlbums, refreshArtists } from "../../../shared/library";
-import { RELEASE_TYPES, savedIndex, searchMatcher, type Album, type Artist, type ReleaseType } from "../../../shared/logic";
+import { RELEASE_TYPES, savedIndex, searchMatcher, type Album, type Artist, type Id, type ReleaseType } from "../../../shared/logic";
 import { usePlace } from "../../../shared/navigation";
 import { pushReleases } from "../../../shared/server";
 import { loadCatalog, readView, sync, WINDOW_DAYS, writeView, type Catalog } from "./catalog";
@@ -29,6 +29,12 @@ const formatAgo = (time: number): string => {
 };
 
 const countReleases = (count: number) => `${count.toLocaleString()} ${count === 1 ? "release" : "releases"}`;
+
+const sameIds = (a: readonly { id: Id }[], b: readonly { id: Id }[]): boolean => {
+	if (a.length !== b.length) return false;
+	const ids = new Set(a.map(({ id }) => id));
+	return ids.size === b.length && b.every(({ id }) => ids.has(id));
+};
 
 type CardsProps = { items: Entry[]; isSaved: (album: Album) => boolean; unreleased?: boolean };
 
@@ -65,7 +71,10 @@ export const ReleaseList = () => {
 		writeView(next).catch(showError);
 	};
 
-	const refreshSaved = React.useCallback(async () => setSaved(await refreshAlbums(await cached<Album[]>("albums", []), () => {})), []);
+	const refreshSaved = React.useCallback(async () => {
+		const next = await refreshAlbums(await cached<Album[]>("albums", []), () => {});
+		setSaved((current) => (sameIds(current, next) ? current : next));
+	}, []);
 
 	const refresh = React.useCallback(() => {
 		syncing.current ??= (async () => {
@@ -78,7 +87,7 @@ export const ReleaseList = () => {
 				await refreshSaved();
 				const artists = await refreshArtists(await cached<Artist[]>("artists", []), report("Loading artists", 0, 0.1));
 				const result = await sync(artists, report("Checking artists", 0.1, 0.4), report("Loading releases", 0.5, 0.5), (releases) =>
-					setCatalog((current) => ({ ...current, releases })),
+					React.startTransition(() => setCatalog((current) => ({ ...current, releases }))),
 				);
 				setCatalog(result.catalog);
 				pushReleases(result.catalog.releases);
@@ -123,15 +132,16 @@ export const ReleaseList = () => {
 	const isSaved = React.useMemo(() => savedIndex(saved), [saved]);
 	const { out, upcoming } = React.useMemo(() => splitUpcoming(uniqueEntries(catalog.releases, new Set(saved.map(({ id }) => id))), today), [catalog, saved, today]);
 
+	const activeSaved = onlySaved ? isSaved : undefined;
 	const matches = React.useMemo(() => {
 		const matcher = searchMatcher(query);
-		return (entry: Entry) => matcher(`${entry.title} ${entry.artist}`) && (!onlySaved || isSaved(entry));
-	}, [query, onlySaved, isSaved]);
-	const searched = React.useMemo(() => out.filter(matches), [out, matches]);
+		return (entry: Entry) => matcher(`${entry.title} ${entry.artist}`) && (activeSaved === undefined || activeSaved(entry));
+	}, [query, activeSaved]);
 	const since = view.days > 0 ? isoDay(Date.now() - view.days * DAY) : "";
-	const ranged = React.useMemo(() => searched.filter(({ released }) => released >= since), [searched, since]);
-	const counts = React.useMemo(() => countTypes(ranged), [ranged]);
-	const visible = React.useMemo(() => ranged.filter(({ type }) => view.types.includes(type)), [ranged, view.types]);
+	const ranged = React.useMemo(() => (since ? out.filter(({ released }) => released >= since) : out), [out, since]);
+	const searched = React.useMemo(() => ranged.filter(matches), [ranged, matches]);
+	const counts = React.useMemo(() => countTypes(searched), [searched]);
+	const visible = React.useMemo(() => searched.filter(({ type }) => view.types.includes(type)), [searched, view.types]);
 	const sections = React.useMemo(() => toSections(visible, view.oldestFirst, today), [visible, view.oldestFirst, today]);
 	const coming = React.useMemo(() => upcoming.filter((entry) => matches(entry) && view.types.includes(entry.type)), [upcoming, matches, view.types]);
 
@@ -145,8 +155,14 @@ export const ReleaseList = () => {
 
 	const renderEmpty = () => {
 		if (catalog.releases.length === 0) return <Empty text={status || "No releases yet."} action="Refresh" onClick={() => void refresh()} />;
-		const typed = searched.filter(({ type }) => view.types.includes(type));
-		const wider = view.days > 0 ? RANGES.find((days) => days > view.days && typed.some(({ released }) => released >= isoDay(Date.now() - days * DAY))) : undefined;
+		const wider =
+			view.days > 0
+				? RANGES.find((days) => {
+						if (days <= view.days) return false;
+						const cutoff = isoDay(Date.now() - days * DAY);
+						return out.some((entry) => entry.released >= cutoff && view.types.includes(entry.type) && matches(entry));
+					})
+				: undefined;
 		if (wider !== undefined) return <Empty text={`No releases in the last ${view.days} days.`} action={`Show ${wider} days`} onClick={() => setView({ days: wider })} />;
 		const clear = () => {
 			setInput("");

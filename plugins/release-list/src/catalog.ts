@@ -20,8 +20,10 @@ const INCLUDED = 20;
 const TRACKS = 20;
 const EXTRA_PAGES = 5;
 const RETRIES = 3;
-/** The first sync is long, so what is known is shown every so many requests. */
-const PARTIAL_BATCHES = 15;
+/** Progress updates and IDB checkpoints are throttled so large syncs don't stall the UI or pile up writes. */
+const PROGRESS_MS = 200;
+const PARTIAL_UI_MS = 1000;
+const CHECKPOINT_MS = 15_000;
 /** TIDAL files many EPs as singles. */
 const EP_TRACKS = 4;
 
@@ -140,10 +142,20 @@ const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlyS
 /** Credits and covers, only read for releases that weren't known. A batch that fails is tried again by the next sync. */
 const describe = async (found: readonly Found[], onProgress: Progress, onPartial: (entries: Entry[]) => void): Promise<Entry[]> => {
 	const entries: Entry[] = [];
-	let [started, done] = [0, 0];
+	let done = 0;
+	let lastProgressAt = 0;
+	let lastPartialAt = 0;
 	await inParallel(batches(found), async (batch) => {
-		if (++started % PARTIAL_BATCHES === 0) onPartial([...entries]);
-		onProgress((done += batch.length), found.length);
+		const now = Date.now();
+		if (now - lastPartialAt >= PARTIAL_UI_MS && entries.length > 0) {
+			lastPartialAt = now;
+			onPartial([...entries]);
+		}
+		done += batch.length;
+		if (now - lastProgressAt >= PROGRESS_MS || done >= found.length) {
+			lastProgressAt = now;
+			onProgress(done, found.length);
+		}
 		const document = await get("/albums", { "filter[id]": batch.map(({ album }) => album.id), include: ["artists", "coverArt"] }).catch((error) => {
 			console.warn("[Release List]", error);
 		});
@@ -190,7 +202,9 @@ const findOut = async (found: readonly Found[], today: string): Promise<Map<stri
 
 export const loadCatalog = async (): Promise<Catalog> => (await store.get<Catalog>("catalog")) ?? { at: 0, releases: [] };
 
-export const clearCatalog = () => store.del("catalog");
+export const clearCatalog = async () => {
+	await Promise.all([store.del("catalog"), store.del("catalogMeta")]);
+};
 
 export const loadDepth = async (): Promise<number> => (await store.get<number>("depth")) ?? WINDOW_DAYS;
 export const saveDepth = (days: number) => store.set("depth", days);
@@ -224,15 +238,38 @@ export const sync = async (artists: readonly Artist[], onScan: Progress, onDescr
 	});
 	const unknown = [...found.values()].filter(({ album }) => !known.has(album.id)).sort((a, b) => dateOf(b.album).localeCompare(dateOf(a.album)));
 	const date = (entries: Entry[]) => entries.map((entry) => dated(entry, found.get(String(entry.id))!.album));
+	const fresh: Entry[] = [];
+	let datedCount = 0;
+	let lastCheckpointAt = Date.now();
+	let checkpointPromise: Promise<void> | undefined;
+	const advanceDated = (entries: readonly Entry[]) => {
+		if (entries.length <= datedCount) return;
+		for (const entry of date(entries.slice(datedCount))) fresh.push(entry);
+		datedCount = entries.length;
+	};
 	const described = await describe(unknown, onDescribe, (entries) => {
-		const releases = [...date(entries), ...kept];
+		advanceDated(entries);
+		const releases = [...fresh, ...kept];
 		onPartial(releases);
 		// A sync cut short by closing TIDAL picks up from here
-		store.set<Catalog>("catalog", { at: before.at, releases, depth: before.depth }).catch(console.error);
+		const now = Date.now();
+		if (checkpointPromise === undefined && now - lastCheckpointAt >= CHECKPOINT_MS) {
+			lastCheckpointAt = now;
+			checkpointPromise = Promise.all([
+				store.set<Catalog>("catalog", { at: before.at, releases, depth: before.depth }),
+				store.set("catalogMeta", { at: before.at, count: releases.length }),
+			])
+				.then(() => undefined)
+				.catch(console.error)
+				.finally(() => {
+					checkpointPromise = undefined;
+				});
+		}
 	});
-	const fresh = date(described);
+	advanceDated(described);
+	await checkpointPromise;
 	const catalog: Catalog = { at: failed.size > 0 ? before.at : Date.now(), releases: [...fresh, ...kept], depth: failed.size > 0 ? before.depth : depth };
-	await store.set("catalog", catalog);
+	await Promise.all([store.set("catalog", catalog), store.set("catalogMeta", { at: catalog.at, count: catalog.releases.length })]);
 	return { catalog, added: before.releases.length === 0 ? 0 : fresh.length, failed: failed.size };
 };
 

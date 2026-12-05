@@ -84,7 +84,7 @@ const refreshFavorites = async <R, T extends Saved>(
 	if (merged.size === total && fresh.some(({ id }) => knownIds.has(id))) {
 		const freshIds = new Set(fresh.map(({ id }) => id));
 		const changed = fresh.some(({ id }) => !knownIds.has(id));
-		return changed ? save([...fresh, ...known.filter(({ id }) => !freshIds.has(id))]) : [...known];
+		return changed ? save([...fresh, ...known.filter(({ id }) => !freshIds.has(id))]) : (known as T[]);
 	}
 	let done = fresh.length;
 	onProgress(done, total);
@@ -96,10 +96,17 @@ const refreshFavorites = async <R, T extends Saved>(
 	return save([...fresh, ...rest]);
 };
 
+export type ReleaseCatalogMeta = { at: number; count: number };
+export type ReleaseCatalog = { at: number; total: number; releases: Album[] };
+
+export const loadReleaseCatalogMeta = async (): Promise<ReleaseCatalogMeta | undefined> =>
+	ReactiveStore.getStore("release-list").get<ReleaseCatalogMeta>("catalogMeta");
+
 /** Release List's catalog, without the albums that aren't out yet; empty until Release List has synced. */
-export const loadReleaseCatalog = async (): Promise<Album[]> => {
-	const catalog = await ReactiveStore.getStore("release-list").get<{ releases: (Album & { waiting?: boolean })[] }>("catalog");
-	return (catalog?.releases ?? []).filter((release) => !release.waiting);
+export const loadReleaseCatalog = async (): Promise<ReleaseCatalog> => {
+	const catalog = await ReactiveStore.getStore("release-list").get<{ at?: number; releases: (Album & { waiting?: boolean })[] }>("catalog");
+	const releases = catalog?.releases ?? [];
+	return { at: catalog?.at ?? 0, total: releases.length, releases: releases.filter((release) => !release.waiting) };
 };
 
 export const cached = async <T>(key: string, fallback: T): Promise<T> => (await store.get<T>(key)) ?? fallback;

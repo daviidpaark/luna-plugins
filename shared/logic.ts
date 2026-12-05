@@ -48,31 +48,54 @@ export const applyOrder = <T extends { id: Id }>(items: readonly T[], order: rea
 	return [...shuffle([...byId.values()]), ...kept];
 };
 
-const stripMarks = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "");
+const stripMarks = (text: string) => text.normalize("NFD").replace(RE_MARKS, "");
 
 const EDITION_WORDS =
 	"deluxe|expanded|anniversary|remaster|special|bonus|clean|explicit|edition|re-?issue|reissue|mono|stereo|version|cut|box set|collector";
+
+const RE_MARKS = /\p{M}/gu;
+const RE_QUOTES = /['"’“”`]/g;
+const RE_BRACKET_EDITION = new RegExp(`\\s*[([{][^)\\]}]*(${EDITION_WORDS}|live)[^)\\]}]*[)\\]}]`, "gi");
+const RE_DASH_EDITION = new RegExp(`\\s*-\\s*.*(${EDITION_WORDS}).*`, "gi");
+const RE_YEAR = /\s*[([{]\d{4}[)\]}]/g;
+const RE_NON_WORD = /[^\p{L}\p{N}\s]/gu;
+const RE_SPACE = /\s+/g;
+const RE_DELUXE = /deluxe|director'?s cut|expanded|complete|special edition|bonus/;
+const RE_REMASTER = /remaster|anniversary|re-?issue|mix/;
 
 /** Title without edition words; mirrors random-library for Spotify. */
 export const normalizeTitle = (title: string): string =>
 	stripMarks(title)
 		.toLowerCase()
-		.replace(/['"’“”`]/g, "")
-		.replace(new RegExp(`\\s*[([{][^)\\]}]*(${EDITION_WORDS}|live)[^)\\]}]*[)\\]}]`, "gi"), "")
-		.replace(new RegExp(`\\s*-\\s*.*(${EDITION_WORDS}).*`, "gi"), "")
-		.replace(/\s*[([{]\d{4}[)\]}]/g, "")
-		.replace(/[^\p{L}\p{N}\s]/gu, "")
-		.replace(/\s+/g, " ")
+		.replace(RE_QUOTES, "")
+		.replace(RE_BRACKET_EDITION, "")
+		.replace(RE_DASH_EDITION, "")
+		.replace(RE_YEAR, "")
+		.replace(RE_NON_WORD, "")
+		.replace(RE_SPACE, " ")
 		.trim();
 
+const cachedNormalize = (): ((text: string) => string) => {
+	const cache = new Map<string, string>();
+	return (text) => {
+		let value = cache.get(text);
+		if (value === undefined) {
+			value = normalizeTitle(text);
+			cache.set(text, value);
+		}
+		return value;
+	};
+};
+
 const exactKey = (title: string) => title.toLowerCase().trim();
-const nameKey = (artist: string, album: Album) => `${normalizeTitle(artist)}:${exactKey(album.title)}:${album.tracks}`;
+const nameKey = (artist: string, album: Album, normalize = normalizeTitle) =>
+	`${normalize(artist)}:${exactKey(album.title)}:${album.tracks}`;
 
 export const editionInfo = (title: string) => {
 	const lower = title.toLowerCase();
 	return {
-		isDeluxe: /deluxe|director'?s cut|expanded|complete|special edition|bonus/.test(lower),
-		isRemaster: /remaster|anniversary|re-?issue|mix/.test(lower),
+		isDeluxe: RE_DELUXE.test(lower),
+		isRemaster: RE_REMASTER.test(lower),
 	};
 };
 
@@ -89,21 +112,21 @@ export const searchMatcher = (rawQuery: string): ((text: string) => boolean) => 
 };
 
 /** Looks up saved albums by id, or by the exact title and track count under any of their artists. */
-export const savedIndex = (saved: readonly Album[]) => {
+export const savedIndex = (saved: readonly Album[], normalize = cachedNormalize()) => {
 	const ids = new Set(saved.map(({ id }) => id));
 	const names = new Set<string>();
 	for (const album of saved) {
-		for (const artist of new Set([album.artist, ...album.artistNames])) names.add(nameKey(artist, album));
+		for (const artist of new Set([album.artist, ...album.artistNames])) names.add(nameKey(artist, album, normalize));
 	}
 	return (album: Album): boolean =>
-		ids.has(album.id) || album.artistNames.some((artist) => names.has(nameKey(artist, album)));
+		ids.has(album.id) || album.artistNames.some((artist) => names.has(nameKey(artist, album, normalize)));
 };
 
 /** TIDAL lists the same release several times; identical copies count as one, preferring the copy in the collection. */
-export const dropDuplicates = (albums: readonly Album[], savedIds: ReadonlySet<Id>): Album[] => {
+export const dropDuplicates = (albums: readonly Album[], savedIds: ReadonlySet<Id>, normalize = cachedNormalize()): Album[] => {
 	const copies = new Map<string, Album>();
 	for (const album of albums) {
-		const key = `${exactKey(album.title)}|${album.tracks}|${normalizeTitle(album.artist)}`;
+		const key = `${exactKey(album.title)}|${album.tracks}|${normalize(album.artist)}`;
 		const other = copies.get(key);
 		const better =
 			other === undefined ||
@@ -114,18 +137,21 @@ export const dropDuplicates = (albums: readonly Album[], savedIds: ReadonlySet<I
 	return [...copies.values()];
 };
 
-/** One card per title, with singles kept apart from albums and EPs: the saved edition, otherwise deluxe, then remaster, then newest. */
-export const groupEditions = (albums: readonly Album[], saved: readonly Album[]): Release[] => {
-	const isSaved = savedIndex(saved);
+const groupArtistEditions = (
+	albums: readonly Album[],
+	savedIds: ReadonlySet<Id>,
+	isSaved: (album: Album) => boolean,
+	normalize: (text: string) => string,
+): Release[] => {
 	const groups = new Map<string, Album[]>();
-	for (const album of dropDuplicates(albums, new Set(saved.map(({ id }) => id)))) {
+	for (const album of dropDuplicates(albums, savedIds, normalize)) {
 		const key = `${album.type === "single"}|${normalizeTitle(album.title) || exactKey(album.title)}`;
 		const group = groups.get(key);
 		if (group) group.push(album);
 		else groups.set(key, [album]);
 	}
 
-	const releases = [...groups.values()].map((group): Release => {
+	return [...groups.values()].map((group): Release => {
 		const ranked = group
 			.map((album) => ({ album, saved: isSaved(album), ...editionInfo(album.title) }))
 			.sort(
@@ -144,11 +170,20 @@ export const groupEditions = (albums: readonly Album[], saved: readonly Album[])
 			editions: ranked.map(({ album, saved }) => ({ id: album.id, title: album.title, tracks: album.tracks, released: album.released, isSaved: saved })),
 		};
 	});
-	return releases.sort((a, b) => b.released.localeCompare(a.released));
 };
 
-/** Releases by followed artists from Release List's catalog, each artist's editions of one title merged. */
-export const discoverReleases = (catalog: readonly Album[], saved: readonly Album[]): Release[] => {
+/** One card per title, with singles kept apart from albums and EPs: the saved edition, otherwise deluxe, then remaster, then newest. */
+export const groupEditions = (albums: readonly Album[], saved: readonly Album[]): Release[] => {
+	const normalize = cachedNormalize();
+	const savedIds = new Set(saved.map(({ id }) => id));
+	return groupArtistEditions(albums, savedIds, savedIndex(saved, normalize), normalize).sort((a, b) => b.released.localeCompare(a.released));
+};
+
+const EMPTY_IDS: ReadonlySet<Id> = new Set();
+const NOT_SAVED = () => false;
+
+/** Releases by followed artists from Release List's catalog, each artist's editions of one title merged without saved state. */
+export const groupCatalog = (catalog: readonly Album[]): Release[] => {
 	const byArtist = new Map<Id, Album[]>();
 	for (const album of catalog) {
 		const key = album.artistId ?? album.artist;
@@ -156,8 +191,86 @@ export const discoverReleases = (catalog: readonly Album[], saved: readonly Albu
 		if (list) list.push(album);
 		else byArtist.set(key, [album]);
 	}
-	return [...byArtist.values()].flatMap((albums) => groupEditions(albums, saved));
+	const normalize = cachedNormalize();
+	const releases: Release[] = [];
+	for (const albums of byArtist.values()) {
+		for (const release of groupArtistEditions(albums, EMPTY_IDS, NOT_SAVED, normalize)) releases.push(release);
+	}
+	return releases;
 };
+
+/** Layers the user's saved library onto grouped releases, returning unchanged objects when nothing changed. */
+export const flagSavedReleases = (releases: readonly Release[], saved: readonly Album[]): Release[] => {
+	const normalize = cachedNormalize();
+	const ids = new Set(saved.map(({ id }) => id));
+	const names = new Set<string>();
+	const savedArtists = new Set<string>();
+	for (const album of saved) {
+		for (const artist of new Set([album.artist, ...album.artistNames])) {
+			savedArtists.add(normalize(artist));
+			names.add(nameKey(artist, album, normalize));
+		}
+	}
+	return releases.map((release) => {
+		let hasSavedArtist = false;
+		for (const artist of release.artistNames) {
+			if (savedArtists.has(normalize(artist))) {
+				hasSavedArtist = true;
+				break;
+			}
+		}
+		const editionSaved = (edition: Edition): boolean => {
+			if (ids.has(edition.id)) return true;
+			if (!hasSavedArtist) return false;
+			const title = exactKey(edition.title);
+			for (const artist of release.artistNames) {
+				const norm = normalize(artist);
+				if (savedArtists.has(norm) && names.has(`${norm}:${title}:${edition.tracks}`)) return true;
+			}
+			return false;
+		};
+		let changed = false;
+		for (const edition of release.editions) {
+			if (editionSaved(edition) !== edition.isSaved) {
+				changed = true;
+				break;
+			}
+		}
+		if (!changed) return release;
+		const savedEditions: Edition[] = [];
+		const unsavedEditions: Edition[] = [];
+		for (const edition of release.editions) {
+			const isSaved = editionSaved(edition);
+			const next = isSaved === edition.isSaved ? edition : { ...edition, isSaved };
+			(isSaved ? savedEditions : unsavedEditions).push(next);
+		}
+		const editions = [...savedEditions, ...unsavedEditions];
+		const [first] = editions;
+		const firstInfo = editionInfo(first.title);
+		const hasUpgrade =
+			first.isSaved &&
+			!firstInfo.isDeluxe &&
+			!firstInfo.isRemaster &&
+			editions.some((entry) => {
+				const info = editionInfo(entry.title);
+				return info.isDeluxe || info.isRemaster;
+			});
+		return {
+			...release,
+			id: first.id,
+			title: first.title,
+			tracks: first.tracks,
+			released: first.released,
+			isSaved: first.isSaved,
+			hasUpgrade,
+			editions,
+		};
+	});
+};
+
+/** Releases by followed artists from Release List's catalog, each artist's editions of one title merged. */
+export const discoverReleases = (catalog: readonly Album[], saved: readonly Album[]): Release[] =>
+	flagSavedReleases(groupCatalog(catalog), saved);
 
 /** Shuffle that gives every artist equal weight: each artist's Nth release of a type lands in round N. */
 export const shuffleByArtist = <T extends Album>(items: readonly T[]): T[] => {

@@ -10,18 +10,21 @@ import {
 	libraryChanged,
 	loadDiscography,
 	loadReleaseCatalog,
+	loadReleaseCatalogMeta,
 	openAlbum,
 	openArtist,
 	playArtist,
 	refreshAlbums,
 	refreshArtists,
 	remember,
+	type ReleaseCatalog,
 } from "../../../shared/library";
 import {
 	applyOrder,
 	countFilters,
-	discoverReleases,
 	filterReleases,
+	flagSavedReleases,
+	groupCatalog,
 	groupEditions,
 	RELEASE_FILTERS,
 	RELEASE_TYPES,
@@ -77,6 +80,11 @@ const FILTER_LABELS: Record<ReleaseFilter, string> = {
 };
 
 const pick = <T,>(items: readonly T[]): T | undefined => items[Math.floor(Math.random() * items.length)];
+const sameIds = (a: readonly { id: Id }[], b: readonly { id: Id }[]): boolean => {
+	if (a.length !== b.length) return false;
+	const ids = new Set(a.map(({ id }) => id));
+	return ids.size === b.length && b.every(({ id }) => ids.has(id));
+};
 
 const SortSelect = ({ value, options, onChange }: { value: Sort; options: readonly Sort[]; onChange: (sort: Sort) => void }) => (
 	<select aria-label="Sort" value={value} onChange={(event) => onChange(event.target.value as Sort)}>
@@ -224,6 +232,7 @@ export const RandomLibrary = () => {
 	const [ready, setReady] = React.useState(false);
 	const [view, setViewState] = React.useState(DEFAULT_VIEW);
 	const [albums, setAlbums] = React.useState<Album[]>([]);
+	const [savedAlbums, setSavedAlbums] = React.useState<Album[]>([]);
 	const [artists, setArtists] = React.useState<Artist[]>([]);
 	const [status, setStatus] = React.useState("");
 	const [progress, setProgress] = React.useState<number>();
@@ -231,7 +240,8 @@ export const RandomLibrary = () => {
 	const [artistInput, setArtistInput] = React.useState("");
 	const [refreshToken, setRefreshToken] = React.useState(0);
 	const [shuffles, setShuffles] = React.useState(0);
-	const [catalog, setCatalog] = React.useState<Album[]>();
+	const [discoverShuffles, setDiscoverShuffles] = React.useState(0);
+	const [catalog, setCatalog] = React.useState<ReleaseCatalog>();
 	const [discoverInput, setDiscoverInput] = React.useState("");
 	const discoverQuery = useDebounced(discoverInput);
 	const page = React.useRef<HTMLDivElement>(null);
@@ -240,7 +250,10 @@ export const RandomLibrary = () => {
 	const artist = useArtist(place.artistId, artists);
 	const library = React.useRef({ albums, artists });
 	const refreshing = React.useRef<Promise<void>>(undefined);
+	const catalogRef = React.useRef<ReleaseCatalog>(undefined);
+	const lastDiscoverRefresh = React.useRef(refreshToken);
 	library.current = { albums, artists };
+	catalogRef.current = catalog;
 
 	const setView = React.useCallback((change: Partial<View>) => {
 		setViewState((current) => {
@@ -272,6 +285,7 @@ export const RandomLibrary = () => {
 				});
 				const order = (items: { id: Id }[]) => items.map(({ id }) => id);
 				arrange(applyOrder(nextAlbums, order(library.current.albums)), applyOrder(nextArtists, order(library.current.artists)));
+				setSavedAlbums((current) => (sameIds(current, nextAlbums) ? current : nextAlbums));
 				setStatus("");
 				pushLibrary(nextAlbums, nextArtists);
 			} catch (error) {
@@ -287,7 +301,7 @@ export const RandomLibrary = () => {
 	React.useEffect(() => {
 		let current = true;
 		(async () => {
-			const [savedAlbums, savedArtists, albumOrder, artistOrder, savedView] = await Promise.all([
+			const [initialAlbums, savedArtists, albumOrder, artistOrder, savedView] = await Promise.all([
 				cached<Album[]>("albums", []),
 				cached<Artist[]>("artists", []),
 				cached<Id[]>("albumOrder", []),
@@ -295,7 +309,8 @@ export const RandomLibrary = () => {
 				cached<Partial<View>>("view", {}),
 			]);
 			if (!current) return;
-			setAlbums(applyOrder(savedAlbums, albumOrder));
+			setAlbums(applyOrder(initialAlbums, albumOrder));
+			setSavedAlbums(initialAlbums);
 			setArtists(applyOrder(savedArtists, artistOrder));
 			setViewState({ ...DEFAULT_VIEW, ...savedView });
 			setReady(true);
@@ -305,6 +320,7 @@ export const RandomLibrary = () => {
 		const onSaved = (event: Event) => {
 			const album = (event as CustomEvent<Album>).detail;
 			setAlbums((known) => (known.some(({ id }) => id === album.id) ? known : [album, ...known]));
+			setSavedAlbums((known) => (known.some(({ id }) => id === album.id) ? known : [album, ...known]));
 		};
 		libraryChanged.addEventListener("change", onChange);
 		albumSaved.addEventListener("saved", onSaved);
@@ -324,19 +340,33 @@ export const RandomLibrary = () => {
 		return sortArtists(artists, view.artistSort).filter(({ name }) => matches(name));
 	}, [artists, artistQuery, view.artistSort]);
 
-	// Discover reads Release List's catalog each time it opens, so it follows Release List's syncs without asking TIDAL
+	// Discover reads Release List's catalog once, then checks lightweight metadata on tab switches
 	React.useEffect(() => {
 		if (place.mode !== "discover") return;
 		let current = true;
-		loadReleaseCatalog().then((next) => current && setCatalog(next), showError);
+		const forced = lastDiscoverRefresh.current !== refreshToken;
+		lastDiscoverRefresh.current = refreshToken;
+		(async () => {
+			if (!forced && catalogRef.current !== undefined) {
+				const meta = await loadReleaseCatalogMeta();
+				if (!current) return;
+				if (meta === undefined || (meta.at === catalogRef.current.at && meta.count === catalogRef.current.total)) return;
+			}
+			const next = await loadReleaseCatalog();
+			if (!current) return;
+			React.startTransition(() =>
+				setCatalog((prev) => (prev !== undefined && prev.at === next.at && prev.total === next.total ? prev : next)),
+			);
+		})().catch(showError);
 		return () => {
 			current = false;
 		};
 	}, [place.mode, refreshToken]);
 
-	const discoverPool = React.useMemo(() => discoverReleases(catalog ?? [], albums), [catalog, albums]);
-	// The shuffled order comes from the catalog alone, so saving a release doesn't reshuffle the grid
-	const discoverOrder = React.useMemo(() => new Map(shuffleByArtist(catalog ?? []).map(({ id }, at) => [id, at])), [catalog, shuffles]);
+	const discoverGrouped = React.useMemo(() => groupCatalog(catalog?.releases ?? []), [catalog]);
+	const discoverShuffled = React.useMemo(() => shuffleByArtist(discoverGrouped), [discoverGrouped, discoverShuffles]);
+	// Saved state is layered on top of the shuffled list, so saving an album doesn't regroup or reshuffle
+	const discoverPool = React.useMemo(() => flagSavedReleases(discoverShuffled, savedAlbums), [discoverShuffled, savedAlbums]);
 	const discoverCounts = React.useMemo(() => {
 		const counts = { album: 0, ep: 0, single: 0, saved: 0 };
 		for (const release of discoverPool) {
@@ -350,10 +380,8 @@ export const RandomLibrary = () => {
 		const list = discoverPool.filter(
 			(release) => view.discoverTypes.includes(release.type) && (view.discoverSaved || !release.isSaved) && matches(`${release.title} ${release.artist}`),
 		);
-		if (view.discoverSort !== "shuffle") return sortAlbums(list, view.discoverSort) as Release[];
-		const placeOf = (release: Release) => Math.min(...release.editions.map(({ id }) => discoverOrder.get(id) ?? Infinity));
-		return list.sort((a, b) => placeOf(a) - placeOf(b));
-	}, [discoverPool, discoverOrder, discoverQuery, view.discoverTypes, view.discoverSaved, view.discoverSort]);
+		return view.discoverSort === "shuffle" ? list : (sortAlbums(list, view.discoverSort) as Release[]);
+	}, [discoverPool, discoverQuery, view.discoverTypes, view.discoverSaved, view.discoverSort]);
 
 	React.useEffect(() => {
 		if (ready && view.mode !== place.mode) setView({ mode: place.mode });
@@ -377,14 +405,16 @@ export const RandomLibrary = () => {
 	const shuffleGrid = () => {
 		if (inDiscover) {
 			if (view.discoverSort !== "shuffle") setView({ discoverSort: "shuffle" });
+			setDiscoverShuffles((value) => value + 1);
 		} else if (inAlbums) {
 			if (view.albumSort !== "shuffle") setView({ albumSort: "shuffle" });
 			arrange(shuffle(albums), artists);
+			setShuffles((value) => value + 1);
 		} else {
 			if (view.artistSort !== "shuffle") setView({ artistSort: "shuffle" });
 			arrange(albums, shuffle(artists));
+			setShuffles((value) => value + 1);
 		}
-		setShuffles((value) => value + 1);
 		page.current?.scrollIntoView({ block: "start" });
 	};
 	const randomArtist = () => {
@@ -427,7 +457,7 @@ export const RandomLibrary = () => {
 							key={place.key}
 							artist={artist}
 							place={place.key}
-							saved={albums}
+							saved={savedAlbums}
 							filter={view.filter}
 							refreshToken={refreshToken}
 							onFilter={(filter) => setView({ filter })}
@@ -524,7 +554,7 @@ export const RandomLibrary = () => {
 				/>
 			)}
 			{!firstLoad && visible.length === 0 && !searching && inDiscover && (
-				catalog?.length === 0 ? (
+				catalog?.releases.length === 0 ? (
 					<Empty text="Discover is built from Release List's releases. Open Release List and let it sync, then refresh here." action="Refresh" onClick={refreshAll} />
 				) : (
 					<Empty text="No releases of these types." action="Show all types" onClick={() => setView({ discoverTypes: [...RELEASE_TYPES] })} />
@@ -539,7 +569,7 @@ export const RandomLibrary = () => {
 						key={place.key}
 						place={place.key}
 						items={visibleDiscover}
-						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${shuffles}`}
+						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${discoverShuffles}`}
 						render={(release) => <AlbumCard key={release.id} album={release} />}
 					/>
 				</EditionsMenu>

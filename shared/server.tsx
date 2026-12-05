@@ -6,12 +6,28 @@ import { LunaButtonSetting, LunaTextSetting } from "@luna/ui";
 import { imageUrl } from "./cards";
 import type { Album, Artist } from "./logic";
 import { putSnapshot } from "./server.native";
+import { unloads } from "./unloads";
 
 /** Both plugins push to the same Streaming Library container, so they share its address. */
 const settings = await ReactiveStore.getPluginStorage<{ url: string }>("streaming-library", { url: "" });
 const lastBody: Record<string, string> = {};
+unloads.add(() => {
+	delete lastBody.library;
+	delete lastBody.releases;
+});
 
 const serverUrl = () => settings.url.trim().replace(/\/+$/, "");
+
+const hashText = (text: string): string => {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x9e3779b9;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		h1 = Math.imul(h1 ^ code, 0x01000193);
+		h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+	}
+	return `${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+};
 
 const albumUri = (album: Album) => `tidal:album:${album.id}`;
 const artistUri = (id: Album["artistId"]) => (id === undefined ? "" : `tidal:artist:${id}`);
@@ -29,20 +45,22 @@ const toEntry = (album: Album) => ({
 	trackCount: album.tracks,
 });
 
-/** Sends a snapshot when an address is set and it changed since the last push; `notify` reports the outcome. */
-const push = async (path: "library" | "releases", snapshot: object, count: string, notify: boolean, dedupeKey?: string) => {
+const ensureBase = (notify: boolean): string => {
 	const base = serverUrl();
-	if (!base) {
-		if (notify) Messager.Warn("Set the Streaming Library sync address first");
-		return;
-	}
-	const body = JSON.stringify(snapshot);
-	const key = dedupeKey ?? body;
-	if (!notify && lastBody[path] === key) return;
+	if (!base && notify) Messager.Warn("Set the Streaming Library sync address first");
+	return base;
+};
+
+/** Sends a snapshot when an address is set and it changed since the last push; `notify` reports the outcome. */
+const push = async (base: string, path: "library" | "releases", buildBody: () => string, count: string, notify: boolean, dedupeKey?: string) => {
+	const body = dedupeKey === undefined ? buildBody() : undefined;
+	const hash = hashText(dedupeKey ?? body!);
+	if (!notify && lastBody[path] === hash) return;
+	const payload = body ?? buildBody();
 	try {
-		const { status, text } = await putSnapshot(`${base}/api/${path}`, body);
+		const { status, text } = await putSnapshot(`${base}/api/${path}`, payload);
 		if (status !== 200) throw new Error(status === 405 ? "This is the read-only address. Use the sync port." : `HTTP ${status} ${text}`.trim());
-		lastBody[path] = key;
+		lastBody[path] = hash;
 		if (notify) Messager.Info(`Sent ${count} to Streaming Library`);
 	} catch (error) {
 		console.warn("[Streaming Library] push failed:", error);
@@ -50,24 +68,32 @@ const push = async (path: "library" | "releases", snapshot: object, count: strin
 	}
 };
 
-export const pushLibrary = (albums: readonly Album[], artists: readonly Artist[], notify = false) =>
-	push(
+export const pushLibrary = (albums: readonly Album[], artists: readonly Artist[], notify = false) => {
+	const base = ensureBase(notify);
+	if (!base) return Promise.resolve();
+	return push(
+		base,
 		"library",
-		{
-			albums: albums.map(toEntry),
-			artists: artists.map((artist) => ({ uri: artistUri(artist.id), name: artist.name, imageUrl: artist.picture ? imageUrl(artist.picture, 320) : "" })),
-		},
+		() =>
+			JSON.stringify({
+				albums: albums.map(toEntry),
+				artists: artists.map((artist) => ({ uri: artistUri(artist.id), name: artist.name, imageUrl: artist.picture ? imageUrl(artist.picture, 320) : "" })),
+			}),
 		`${albums.length.toLocaleString()} albums and ${artists.length.toLocaleString()} artists`,
 		notify,
 	);
+};
 
 /** Albums that aren't out yet go to Coming Soon. */
 export const pushReleases = (releases: readonly (Album & { waiting?: boolean })[], notify = false) => {
+	const base = ensureBase(notify);
+	if (!base) return Promise.resolve();
 	const items = releases.filter((release) => !release.waiting).map(toEntry);
 	const preReleases = releases.filter((release) => release.waiting).map(toEntry);
 	return push(
+		base,
 		"releases",
-		{ items, sync: { preReleases, preReleaseCheckedAt: Date.now() } },
+		() => JSON.stringify({ items, sync: { preReleases, preReleaseCheckedAt: Date.now() } }),
 		`${releases.length.toLocaleString()} releases`,
 		notify,
 		JSON.stringify({ items, preReleases }),

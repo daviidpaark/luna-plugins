@@ -44,7 +44,7 @@ const update = () => {
 	for (const listener of listeners) listener();
 };
 
-const scrollerOf = (element: HTMLElement): HTMLElement | undefined => {
+export const scrollerOf = (element: HTMLElement): HTMLElement | undefined => {
 	for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
 		if (parent.scrollHeight > parent.clientHeight && /auto|scroll|overlay/.test(getComputedStyle(parent).overflowY)) return parent;
 	}
@@ -75,7 +75,12 @@ const alignTop = (root: HTMLElement) => {
 
 export const startNavigation = (page: Page) => {
 	pageName = page.name;
-	const observer = new ResizeObserver(() => alignTop(page.root));
+	let width = -1;
+	const observer = new ResizeObserver(([entry]) => {
+		if (entry.contentRect.width === width) return;
+		width = entry.contentRect.width;
+		alignTop(page.root);
+	});
 	observer.observe(page.root);
 	unloads.add(() => observer.disconnect());
 

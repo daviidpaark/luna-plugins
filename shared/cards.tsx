@@ -6,9 +6,9 @@ import { TYPE_NAMES } from "./colors";
 import { checkIcon, playIcon, plusIcon, userIcon } from "./icons";
 import { artistIdOf, openAlbum, openAlbumMenu, openArtist, openArtistMenu, playAlbum, saveAlbum } from "./library";
 import type { Album, Artist, Id, Release } from "./logic";
-import { rememberSpot, spotOf } from "./navigation";
+import { rememberSpot, scrollerOf, spotOf } from "./navigation";
 
-const CHUNK = 60;
+const CHUNK = 30;
 
 export const imageUrl = (id: string, size = 320) => `https://resources.tidal.com/images/${id.replace(/-/g, "/")}/${size}x${size}.jpg`;
 
@@ -17,10 +17,19 @@ export const showError = (error: unknown) => Messager.Error(error instanceof Err
 export const Icon = ({ svg }: { svg: string }) => <span className="rl-icon" dangerouslySetInnerHTML={{ __html: svg }} />;
 
 const dates = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+const DATE_CACHE_LIMIT = 2000;
+const dateCache = new Map<string, string>();
 const showDate = (released: string) => {
-	if (!/^\d{4}-\d{2}-\d{2}$/.test(released)) return released;
-	const date = new Date(released);
-	return Number.isNaN(date.getTime()) ? released : dates.format(date);
+	const cached = dateCache.get(released);
+	if (cached !== undefined) return cached;
+	let formatted = released;
+	if (/^\d{4}-\d{2}-\d{2}$/.test(released)) {
+		const date = new Date(released);
+		if (!Number.isNaN(date.getTime())) formatted = dates.format(date);
+	}
+	if (dateCache.size >= DATE_CACHE_LIMIT) dateCache.clear();
+	dateCache.set(released, formatted);
+	return formatted;
 };
 
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
@@ -30,6 +39,8 @@ export const useChunks = (total: number, resetKey: string, place: string) => {
 	const [shown, setShown] = React.useState(() => spotOf(place).shown ?? CHUNK);
 	const [lastKey, setLastKey] = React.useState(resetKey);
 	const end = React.useRef<HTMLDivElement>(null);
+	const scrollRoot = React.useRef<HTMLElement | undefined>(undefined);
+	const observerRef = React.useRef<IntersectionObserver | undefined>(undefined);
 	if (lastKey !== resetKey) {
 		setLastKey(resetKey);
 		setShown(CHUNK);
@@ -39,10 +50,26 @@ export const useChunks = (total: number, resetKey: string, place: string) => {
 
 	React.useEffect(() => {
 		const target = end.current;
-		if (target === null || shown >= total) return;
-		const observer = new IntersectionObserver(([entry]) => entry.isIntersecting && setShown((count) => count + CHUNK), { rootMargin: "1200px" });
+		if (target === null) return;
+		if (scrollRoot.current === undefined || !scrollRoot.current.isConnected) scrollRoot.current = scrollerOf(target);
+		const observer = new IntersectionObserver(
+			([entry]) => entry.isIntersecting && React.startTransition(() => setShown((count) => count + CHUNK)),
+			{ root: scrollRoot.current ?? null, rootMargin: "1800px" },
+		);
+		observerRef.current = observer;
+		return () => {
+			observer.disconnect();
+			observerRef.current = undefined;
+		};
+	}, [total === 0]);
+
+	React.useEffect(() => {
+		const target = end.current;
+		const observer = observerRef.current;
+		if (target === null || observer === undefined || shown >= total) return;
+		observer.unobserve(target);
 		observer.observe(target);
-		return () => observer.disconnect();
+		return () => observer.unobserve(target);
 	}, [shown, total]);
 
 	return { shown, end };
