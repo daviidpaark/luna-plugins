@@ -15,7 +15,8 @@ import { countTypes, DAY, isoDay, splitUpcoming, takeFirst, toSections, uniqueEn
 type View = { days: number; types: ReleaseType[]; oldestFirst: boolean; showUpcoming: boolean };
 
 const DEFAULT_VIEW: View = { days: 30, types: RELEASE_TYPES, oldestFirst: false, showUpcoming: true };
-const RANGES = [7, 14, 30, 60, 90, WINDOW_DAYS];
+/** 0 is all time: everything the catalog depth setting read. */
+const RANGES = [7, 14, 30, 60, 90, WINDOW_DAYS, 0];
 const TYPE_LABELS: Record<ReleaseType, string> = { album: "Albums", ep: "EPs", single: "Singles" };
 const STALE = DAY;
 
@@ -127,7 +128,7 @@ export const ReleaseList = () => {
 		return (entry: Entry) => matcher(`${entry.title} ${entry.artist}`) && (!onlySaved || isSaved(entry));
 	}, [query, onlySaved, isSaved]);
 	const searched = React.useMemo(() => out.filter(matches), [out, matches]);
-	const since = isoDay(Date.now() - view.days * DAY);
+	const since = view.days > 0 ? isoDay(Date.now() - view.days * DAY) : "";
 	const ranged = React.useMemo(() => searched.filter(({ released }) => released >= since), [searched, since]);
 	const counts = React.useMemo(() => countTypes(ranged), [ranged]);
 	const visible = React.useMemo(() => ranged.filter(({ type }) => view.types.includes(type)), [ranged, view.types]);
@@ -145,7 +146,7 @@ export const ReleaseList = () => {
 	const renderEmpty = () => {
 		if (catalog.releases.length === 0) return <Empty text={status || "No releases yet."} action="Refresh" onClick={() => void refresh()} />;
 		const typed = searched.filter(({ type }) => view.types.includes(type));
-		const wider = RANGES.find((days) => days > view.days && typed.some(({ released }) => released >= isoDay(Date.now() - days * DAY)));
+		const wider = view.days > 0 ? RANGES.find((days) => days > view.days && typed.some(({ released }) => released >= isoDay(Date.now() - days * DAY))) : undefined;
 		if (wider !== undefined) return <Empty text={`No releases in the last ${view.days} days.`} action={`Show ${wider} days`} onClick={() => setView({ days: wider })} />;
 		const clear = () => {
 			setInput("");
@@ -177,7 +178,7 @@ export const ReleaseList = () => {
 				<select aria-label="Range" value={view.days} onChange={(event) => setView({ days: Number(event.target.value) })}>
 					{RANGES.map((days) => (
 						<option key={days} value={days}>
-							Last {days} days
+							{days > 0 ? `Last ${days} days` : "All time"}
 						</option>
 					))}
 				</select>
