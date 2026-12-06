@@ -5,6 +5,12 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-05
+
+### Changed
+- **Random Library & Release List:** Anchored the Editions popover below its chip instead of overlapping the neighboring card, added pulsing loading placeholders (respecting `prefers-reduced-motion`), and styled the search input with a Lucide search icon and clear button.
+- **Library Badges:** Bundled `library-badges` 0.2.6 UI refinements.
+
 ## [0.1.4] - 2026-12-05
 
 ### Fixed

@@ -44,9 +44,12 @@ export const styles = (pageName: string) => `
 @keyframes rl-spin { to { transform: rotate(360deg); } }
 
 .rl-find { margin-bottom: 24px; gap: 10px 12px; }
-.rl-page input { flex: 0 1 340px; min-width: 170px; justify-content: flex-start; font-weight: 400; }
+.rl-search { position: relative; display: flex; align-items: center; flex: 0 1 340px; min-width: 170px; color: var(--rl-subtle); }
+.rl-search .rl-icon { position: absolute; left: 12px; pointer-events: none; }
+.rl-page .rl-search input { width: 100%; min-width: 0; padding: 8px 34px 8px 36px; font-weight: 400; color: var(--rl-text); }
+.rl-page .rl-search-clear { position: absolute; right: 6px; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; color: var(--rl-subtle); font-size: 13px; }
+.rl-page .rl-search-clear:hover { background: var(--rl-high); color: var(--rl-text); }
 .rl-page input::placeholder { color: var(--rl-subtle); }
-.rl-page input::-webkit-search-cancel-button { filter: invert(1) grayscale(1); cursor: pointer; }
 .rl-page select { cursor: pointer; }
 .rl-page select option { background: var(--rl-overlay); }
 .rl-filters { margin-bottom: 24px; gap: 10px 16px; }
@@ -106,6 +109,8 @@ export const styles = (pageName: string) => `
 .rl-page .rl-compact .rl-mark { top: 5px; right: 5px; width: 20px; height: 20px; font-size: 11px; }
 .rl-page .rl-compact .rl-play { inset: auto 5px 5px auto; width: 32px; height: 32px; font-size: 14px; }
 
+@keyframes rl-pulse { 50% { opacity: 0.45; } }
+.rl-placeholder { animation: rl-pulse 1.6s ease-in-out infinite; }
 .rl-placeholder div { border-radius: 6px; background: #1d1d22; }
 .rl-placeholder div:nth-child(1) { aspect-ratio: 1; }
 .rl-placeholder div:nth-child(2) { height: 13px; margin-top: 12px; }
@@ -120,5 +125,5 @@ export const styles = (pageName: string) => `
 .rl-edition-open span { color: #b5b5bb; font-size: 12px; }
 .rl-menu .rl-edition-play { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; color: #b5b5bb; }
 .rl-menu .rl-edition-play:hover { background: #fff; color: #000; }
-@media (prefers-reduced-motion: reduce) { .rl-card, .rl-cover img, .rl-play { transition: none !important; transform: none !important; } }
+@media (prefers-reduced-motion: reduce) { .rl-card, .rl-cover img, .rl-play, .rl-placeholder { animation: none !important; transition: none !important; transform: none !important; } }
 `;

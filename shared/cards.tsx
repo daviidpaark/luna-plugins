@@ -259,11 +259,12 @@ export const AlbumCard = React.memo(({ album, saved, compact = false, unreleased
 						className="rl-chip"
 						aria-haspopup="dialog"
 						onClick={(event) => {
-							const { right, top } = event.currentTarget.getBoundingClientRect();
+							const { left, top, bottom } = event.currentTarget.getBoundingClientRect();
+							const fitsBelow = bottom + 6 + MENU_HEIGHT <= window.innerHeight - 96 || top < MENU_HEIGHT + 16;
 							openMenu({
 								release,
-								left: Math.max(8, Math.min(right + 8, window.innerWidth - MENU_WIDTH - 24)),
-								top: Math.max(8, Math.min(top, window.innerHeight - MENU_HEIGHT - 110)),
+								left: Math.max(8, Math.min(left, window.innerWidth - MENU_WIDTH - 16)),
+								top: Math.max(8, fitsBelow ? bottom + 6 : top - MENU_HEIGHT - 6),
 							});
 						}}
 					>

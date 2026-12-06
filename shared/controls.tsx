@@ -3,7 +3,7 @@ import React from "react";
 import { currentSettingsTab, settingsPage } from "@luna/ui";
 
 import { Icon } from "./cards";
-import { refreshIcon, settingsIcon } from "./icons";
+import { refreshIcon, searchIcon, settingsIcon } from "./icons";
 
 export const useDebounced = (value: string) => {
 	const [settled, setSettled] = React.useState(value);
@@ -14,9 +14,29 @@ export const useDebounced = (value: string) => {
 	return settled;
 };
 
-export const Search = ({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) => (
-	<input type="search" value={value} placeholder={placeholder} aria-label={placeholder} onChange={(event) => onChange(event.target.value)} />
-);
+export const Search = ({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) => {
+	const inputRef = React.useRef<HTMLInputElement>(null);
+	return (
+		<div className="rl-search">
+			<Icon svg={searchIcon} />
+			<input ref={inputRef} type="text" inputMode="search" value={value} placeholder={placeholder} aria-label={placeholder} onChange={(event) => onChange(event.target.value)} />
+			{value && (
+				<button
+					type="button"
+					className="rl-search-clear"
+					aria-label="Clear search"
+					title="Clear search"
+					onClick={() => {
+						onChange("");
+						inputRef.current?.focus();
+					}}
+				>
+					✕
+				</button>
+			)}
+		</div>
+	);
+};
 
 const openSettings = () => {
 	currentSettingsTab._ = "Plugins";
