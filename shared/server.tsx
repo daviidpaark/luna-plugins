@@ -71,11 +71,16 @@ const push = async (base: string, path: "library" | "releases", buildBody: () =>
 export const pushLibrary = (albums: readonly Album[], artists: readonly Artist[], notify = false) => {
 	const base = ensureBase(notify);
 	if (!base) return Promise.resolve();
+	if (!albums.length && !artists.length) {
+		if (notify) Messager.Warn("Nothing loaded to sync yet. Open Random Library first.");
+		return Promise.resolve();
+	}
 	return push(
 		base,
 		"library",
 		() =>
 			JSON.stringify({
+				provider: "tidal",
 				albums: albums.map(toEntry),
 				artists: artists.map((artist) => ({ uri: artistUri(artist.id), name: artist.name, imageUrl: artist.picture ? imageUrl(artist.picture, 320) : "" })),
 			}),
@@ -88,12 +93,16 @@ export const pushLibrary = (albums: readonly Album[], artists: readonly Artist[]
 export const pushReleases = (releases: readonly (Album & { waiting?: boolean })[], notify = false) => {
 	const base = ensureBase(notify);
 	if (!base) return Promise.resolve();
+	if (!releases.length) {
+		if (notify) Messager.Warn("No releases loaded to sync yet. Open Release List first.");
+		return Promise.resolve();
+	}
 	const items = releases.filter((release) => !release.waiting).map(toEntry);
 	const preReleases = releases.filter((release) => release.waiting).map(toEntry);
 	return push(
 		base,
 		"releases",
-		() => JSON.stringify({ items, sync: { preReleases, preReleaseCheckedAt: Date.now() } }),
+		() => JSON.stringify({ provider: "tidal", items, sync: { preReleases, preReleaseCheckedAt: Date.now() } }),
 		`${releases.length.toLocaleString()} releases`,
 		notify,
 		JSON.stringify({ items, preReleases }),
