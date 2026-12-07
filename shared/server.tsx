@@ -4,7 +4,8 @@ import { Messager, ReactiveStore } from "@luna/core";
 import { LunaButtonSetting, LunaTextSetting } from "@luna/ui";
 
 import { imageUrl } from "./cards";
-import type { Album, Artist } from "./logic";
+import { cached } from "./library";
+import { dropDuplicates, type Album, type Artist } from "./logic";
 import { putSnapshot } from "./server.native";
 import { unloads } from "./unloads";
 
@@ -43,6 +44,7 @@ const toEntry = (album: Album) => ({
 	type: album.type,
 	releaseDate: album.released,
 	trackCount: album.tracks,
+	...(album.explicit ? { explicit: true } : {}),
 });
 
 const ensureBase = (notify: boolean): string => {
@@ -90,20 +92,22 @@ export const pushLibrary = (albums: readonly Album[], artists: readonly Artist[]
 };
 
 /** Albums that aren't out yet go to Coming Soon. */
-export const pushReleases = (releases: readonly (Album & { waiting?: boolean })[], notify = false) => {
+export const pushReleases = async (releases: readonly (Album & { waiting?: boolean })[], notify = false) => {
 	const base = ensureBase(notify);
-	if (!base) return Promise.resolve();
+	if (!base) return;
 	if (!releases.length) {
 		if (notify) Messager.Warn("No releases loaded to sync yet. Open Release List first.");
-		return Promise.resolve();
+		return;
 	}
-	const items = releases.filter((release) => !release.waiting).map(toEntry);
-	const preReleases = releases.filter((release) => release.waiting).map(toEntry);
+	const savedIds = new Set((await cached<Album[]>("albums", [])).map(({ id }) => id));
+	const unique = dropDuplicates(releases, savedIds) as (Album & { waiting?: boolean })[];
+	const items = unique.filter((release) => !release.waiting).map(toEntry);
+	const preReleases = unique.filter((release) => release.waiting).map(toEntry);
 	return push(
 		base,
 		"releases",
 		() => JSON.stringify({ provider: "tidal", items, sync: { preReleases, preReleaseCheckedAt: Date.now() } }),
-		`${releases.length.toLocaleString()} releases`,
+		`${unique.length.toLocaleString()} releases`,
 		notify,
 		JSON.stringify({ items, preReleases }),
 	);
