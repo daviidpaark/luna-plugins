@@ -5,6 +5,11 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.11] - 2026-12-15
+
+### Fixed
+- **Random Library, Release List:** Opening the pages failed with "TIDAL's router isn't ready yet" after TIDAL's React Router update dropped the `branches` property Luna looks for; the plugins now find the router themselves.
+
 ## [0.1.10] - 2026-12-13
 
 ### Changed

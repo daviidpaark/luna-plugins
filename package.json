@@ -1,6 +1,6 @@
 {
 	"name": "luna-plugins",
-	"version": "0.1.10",
+	"version": "0.1.11",
 	"description": "Random Library, Release List and Library Badges for TIDAL",
 	"license": "MIT",
 	"private": true,
@@ -10,7 +10,8 @@
 		"build": "rimraf ./dist && tsx esbuild.config.ts",
 		"serve": "http-server ./dist -a 127.0.0.1 -p 3000 -s --cors -c-1",
 		"watch": "concurrently \"pnpm:build --watch\" pnpm:serve",
-		"check": "node check.mjs"
+		"check": "node check.mjs",
+		"test": "node --import tsx --test shared/*.test.ts"
 	},
 	"devDependencies": {
 		"@types/node": "^25.0.9",

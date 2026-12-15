@@ -1,8 +1,9 @@
 import React from "react";
 
-import { getRouter, redux, safeTimeout } from "@luna/lib";
+import { redux, safeTimeout } from "@luna/lib";
 import type { Page } from "@luna/ui";
 
+import { findRouter } from "./router";
 import { unloads } from "./unloads";
 
 export type Place = { hash: string; key: string };
@@ -27,7 +28,7 @@ const entryKey = (): string => (history.state as { key?: string } | null)?.key ?
 
 /** Every view is its own history entry, so TIDAL's Back and Forward work between them. */
 export const go = (hash: string) => {
-	const router = getRouter();
+	const router = findRouter();
 	if (router === undefined) throw new Error("TIDAL's router isn't ready yet");
 	return router.navigate(`/not-found?${pageName}${hash && `#${hash}`}`);
 };
@@ -104,7 +105,7 @@ export const startNavigation = (page: Page) => {
 	};
 	const settleSoon = () => void safeTimeout(unloads, settle);
 	redux.intercept("router/NAVIGATED", unloads, settleSoon);
-	const unsubscribe = getRouter()?.subscribe(({ navigation }) => {
+	const unsubscribe = findRouter()?.subscribe(({ navigation }) => {
 		if (navigation.state === "idle" && isHere() && entryKey() !== place.key) settleSoon();
 	});
 	if (unsubscribe) unloads.add(unsubscribe);
