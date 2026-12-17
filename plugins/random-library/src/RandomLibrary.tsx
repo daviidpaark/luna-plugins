@@ -1,7 +1,7 @@
 import React from "react";
 
 import { AlbumCard, ArtistCard, EditionsMenu, Grid, Icon, imageUrl, Placeholders, showError } from "../../../shared/cards";
-import { Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { DateRangePicker, Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
 import { backIcon, outIcon, playIcon, shuffleIcon } from "../../../shared/icons";
 import {
 	albumSaved,
@@ -43,10 +43,23 @@ import {
 	type Sort,
 } from "../../../shared/logic";
 import { go, usePlace } from "../../../shared/navigation";
+import { dateRangeBounds, dateRangePhrase, inDateRange, parseDateRange, releaseYears, type DateRange } from "../../../shared/range";
 import { pushLibrary } from "../../../shared/server";
 
 type Mode = "albums" | "artists" | "discover";
-type View = { mode: Mode; albumSort: Sort; artistSort: Sort; filter: ReleaseFilter; discoverSort: Sort; discoverTypes: ReleaseType[]; discoverSaved: boolean };
+type View = {
+	mode: Mode;
+	albumSort: Sort;
+	artistSort: Sort;
+	filter: ReleaseFilter;
+	discoverSort: Sort;
+	discoverTypes: ReleaseType[];
+	discoverSaved: boolean;
+	/** Release date range for Albums and Discover */
+	range: DateRange;
+	from: string;
+	to: string;
+};
 
 const DEFAULT_VIEW: View = {
 	mode: "albums",
@@ -56,6 +69,9 @@ const DEFAULT_VIEW: View = {
 	discoverSort: "shuffle",
 	discoverTypes: ["album", "ep"],
 	discoverSaved: false,
+	range: 0,
+	from: "",
+	to: "",
 };
 const MODE_LABELS: Record<Mode, string> = { albums: "Albums", artists: "Artists", discover: "Discover" };
 
@@ -312,7 +328,7 @@ export const RandomLibrary = () => {
 			setAlbums(applyOrder(initialAlbums, albumOrder));
 			setSavedAlbums(initialAlbums);
 			setArtists(applyOrder(savedArtists, artistOrder));
-			setViewState({ ...DEFAULT_VIEW, ...savedView });
+			setViewState({ ...DEFAULT_VIEW, ...savedView, range: parseDateRange(savedView.range) ?? DEFAULT_VIEW.range });
 			setReady(true);
 			await refresh();
 		})().catch(showError);
@@ -331,10 +347,13 @@ export const RandomLibrary = () => {
 		};
 	}, [refresh]);
 
+	const bounds = React.useMemo(() => dateRangeBounds(view.range, view), [view.range, view.from, view.to]);
+	const rangeKey = `${bounds.from}|${bounds.to}`;
+	const albumYears = React.useMemo(() => releaseYears(albums.map(({ released }) => released)), [albums]);
 	const visibleAlbums = React.useMemo(() => {
 		const matches = searchMatcher(albumQuery);
-		return sortAlbums(albums, view.albumSort).filter(({ title, artist }) => matches(`${title} ${artist}`));
-	}, [albums, albumQuery, view.albumSort]);
+		return sortAlbums(albums, view.albumSort).filter(({ title, artist, released }) => inDateRange(released, bounds) && matches(`${title} ${artist}`));
+	}, [albums, albumQuery, view.albumSort, bounds]);
 	const visibleArtists = React.useMemo(() => {
 		const matches = searchMatcher(artistQuery);
 		return sortArtists(artists, view.artistSort).filter(({ name }) => matches(name));
@@ -363,10 +382,14 @@ export const RandomLibrary = () => {
 		};
 	}, [place.mode, refreshToken]);
 
+	const discoverYears = React.useMemo(() => releaseYears(catalog?.releases.map(({ released }) => released) ?? []), [catalog]);
 	const discoverGrouped = React.useMemo(() => groupCatalog(catalog?.releases ?? []), [catalog]);
 	const discoverShuffled = React.useMemo(() => shuffleByArtist(discoverGrouped), [discoverGrouped, discoverShuffles]);
 	// Saved state is layered on top of the shuffled list, so saving an album doesn't regroup or reshuffle
-	const discoverPool = React.useMemo(() => flagSavedReleases(discoverShuffled, savedAlbums), [discoverShuffled, savedAlbums]);
+	const discoverPool = React.useMemo(
+		() => flagSavedReleases(discoverShuffled, savedAlbums).filter(({ released }) => inDateRange(released, bounds)),
+		[discoverShuffled, savedAlbums, bounds],
+	);
 	const discoverCounts = React.useMemo(() => {
 		const counts = { album: 0, ep: 0, single: 0, saved: 0 };
 		for (const release of discoverPool) {
@@ -440,6 +463,9 @@ export const RandomLibrary = () => {
 		if (release) void openAlbum(release.id);
 	};
 
+	const rangePicker = <DateRangePicker range={view.range} custom={view} years={inAlbums ? albumYears : discoverYears} onRange={(range) => setView({ range })} onCustom={({ from, to }) => setView({ from, to })} />;
+	const ranged = view.range !== 0 && (inAlbums || inDiscover);
+
 	const upkeep = (
 		<>
 			<RefreshButton busy={progress !== undefined} onClick={refreshAll} />
@@ -507,11 +533,13 @@ export const RandomLibrary = () => {
 					<>
 						<Search value={albumInput} onChange={setAlbumInput} placeholder="Search albums or artists" />
 						<SortSelect value={view.albumSort} options={SORTS} onChange={(albumSort) => setView({ albumSort })} />
+						{rangePicker}
 					</>
 				) : inDiscover ? (
 					<>
 						<Search value={discoverInput} onChange={setDiscoverInput} placeholder="Search releases or artists" />
 						<SortSelect value={view.discoverSort} options={SORTS} onChange={(discoverSort) => setView({ discoverSort })} />
+						{rangePicker}
 					</>
 				) : (
 					<>
@@ -553,14 +581,17 @@ export const RandomLibrary = () => {
 					onClick={() => (inAlbums ? setAlbumInput("") : inDiscover ? setDiscoverInput("") : setArtistInput(""))}
 				/>
 			)}
-			{!firstLoad && visible.length === 0 && !searching && inDiscover && (
+			{!firstLoad && visible.length === 0 && !searching && ranged && !(inDiscover && catalog?.releases.length === 0) && (
+				<Empty text={`No ${inAlbums ? "albums" : "releases"} ${dateRangePhrase(view.range)}.`} action="Show all time" onClick={() => setView({ range: 0 })} />
+			)}
+			{!firstLoad && visible.length === 0 && !searching && !ranged && inDiscover && (
 				catalog?.releases.length === 0 ? (
 					<Empty text="Discover is built from Release List's releases. Open Release List and let it sync, then refresh here." action="Refresh" onClick={refreshAll} />
 				) : (
 					<Empty text="No releases of these types." action="Show all types" onClick={() => setView({ discoverTypes: [...RELEASE_TYPES] })} />
 				)
 			)}
-			{!firstLoad && visible.length === 0 && !searching && !inDiscover && (
+			{!firstLoad && visible.length === 0 && !searching && !ranged && !inDiscover && (
 				<Empty text={inAlbums ? "You haven't saved any albums on TIDAL yet." : "You don't follow any artists on TIDAL yet."} action="Refresh" onClick={refreshAll} />
 			)}
 			{inDiscover ? (
@@ -569,7 +600,7 @@ export const RandomLibrary = () => {
 						key={place.key}
 						place={place.key}
 						items={visibleDiscover}
-						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${discoverShuffles}`}
+						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${discoverShuffles}|${rangeKey}`}
 						render={(release) => <AlbumCard key={release.id} album={release} />}
 					/>
 				</EditionsMenu>
@@ -578,7 +609,7 @@ export const RandomLibrary = () => {
 					key={place.key}
 					place={place.key}
 					items={visibleAlbums}
-					resetKey={`${albumQuery}|${view.albumSort}|${shuffles}`}
+					resetKey={`${albumQuery}|${view.albumSort}|${shuffles}|${rangeKey}`}
 					render={(album) => <AlbumCard key={album.id} album={album} />}
 				/>
 			) : (

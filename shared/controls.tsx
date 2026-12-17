@@ -4,6 +4,19 @@ import { currentSettingsTab, settingsPage } from "@luna/ui";
 
 import { Icon } from "./cards";
 import { refreshIcon, searchIcon, settingsIcon } from "./icons";
+import {
+	CUSTOM_RANGE,
+	DATE_MODES,
+	DATE_RANGES,
+	dateRangeMode,
+	dateRangeTitle,
+	decadeRows,
+	yearSpan,
+	yearsRange,
+	type CustomDates,
+	type DateMode,
+	type DateRange,
+} from "./range";
 
 export const useDebounced = (value: string) => {
 	const [settled, setSettled] = React.useState(value);
@@ -65,3 +78,149 @@ export const Empty = ({ text, action, onClick }: { text: string; action: string;
 		<button onClick={onClick}>{action}</button>
 	</div>
 );
+
+/** A button showing the range that opens a panel, which stays open until closed: pick a mode, then a preset, a year or decade, two years, or two dates. */
+export const DateRangePicker = ({
+	range,
+	custom,
+	years = [],
+	onRange,
+	onCustom,
+}: {
+	range: DateRange;
+	custom: CustomDates;
+	years?: readonly number[];
+	onRange: (range: DateRange) => void;
+	onCustom: (custom: CustomDates) => void;
+}) => {
+	const [open, setOpen] = React.useState(false);
+	const [mode, setMode] = React.useState<DateMode>(() => dateRangeMode(range));
+	const [spanStart, setSpanStart] = React.useState<number>();
+	const [hovered, setHovered] = React.useState<number>();
+	const box = React.useRef<HTMLDivElement>(null);
+	const has = React.useMemo(() => new Set(years), [years]);
+	const rows = React.useMemo(() => decadeRows(years), [years]);
+
+	React.useEffect(() => {
+		if (!open) return;
+		const onDown = (event: MouseEvent) => {
+			if (box.current && !box.current.contains(event.target as Node)) setOpen(false);
+		};
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setOpen(false);
+		};
+		document.addEventListener("mousedown", onDown);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onDown);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [open]);
+
+	const toggle = () => {
+		setMode(dateRangeMode(range));
+		setSpanStart(undefined);
+		setOpen(!open);
+	};
+	const pickMode = (next: DateMode) => {
+		setMode(next);
+		setSpanStart(undefined);
+		if (next === "all") onRange(0);
+		if (next === "dates") onRange(CUSTOM_RANGE);
+	};
+	const pickYear = (year: number) => {
+		if (mode === "year") return onRange(`y:${year}`);
+		if (spanStart === undefined) return setSpanStart(year);
+		setSpanStart(undefined);
+		onRange(yearsRange(spanStart, year));
+	};
+
+	const picked = yearSpan(range);
+	const lit = (year: number): boolean => {
+		if (mode === "span" && spanStart !== undefined) {
+			const other = hovered ?? spanStart;
+			return year >= Math.min(spanStart, other) && year <= Math.max(spanStart, other);
+		}
+		return picked !== undefined && dateRangeMode(range) === mode && year >= picked.start && year <= picked.end;
+	};
+	const hint = mode === "year" ? "Click a year, or a decade on the left." : spanStart === undefined ? "Click the first year, then the last." : `From ${spanStart}: click the last year.`;
+	const thisYear = new Date().getFullYear();
+	const grid = mode === "year" || mode === "span";
+
+	return (
+		<div className="rl-range" ref={box}>
+			<button type="button" className="rl-range-button" aria-haspopup="dialog" aria-expanded={open} title="Release date" onClick={toggle}>
+				{dateRangeTitle(range, custom)} <span aria-hidden>▾</span>
+			</button>
+			{open && (
+				<div className="rl-range-panel" role="dialog" aria-label="Release date">
+					<div className="rl-range-modes" role="radiogroup">
+						{DATE_MODES.map(([key, name, example]) => (
+							<button key={key} type="button" role="radio" aria-checked={mode === key} onClick={() => pickMode(key)}>
+								<span className="rl-range-dot" />
+								<span>
+									<strong>{name}</strong>
+									<small>{example}</small>
+								</span>
+							</button>
+						))}
+					</div>
+					{mode === "recent" && (
+						<div className="rl-range-presets">
+							{DATE_RANGES.filter(([key]) => key !== 0 && key !== CUSTOM_RANGE).map(([key, name]) => (
+								<button key={key} type="button" className={`rl-pill${range === key ? " active" : ""}`} aria-pressed={range === key} onClick={() => onRange(key)}>
+									{name}
+								</button>
+							))}
+						</div>
+					)}
+					{grid && <p className="rl-range-hint">{hint}</p>}
+					{grid && (
+						<div className="rl-range-grid" onMouseLeave={() => setHovered(undefined)}>
+							{rows.map(({ decade, years: row }) => (
+								<div key={decade} className="rl-range-row">
+									<button
+										type="button"
+										className={`rl-range-decade${mode === "year" && picked?.kind === "decade" && picked.start === decade ? " on" : ""}`}
+										disabled={mode !== "year"}
+										onClick={() => onRange(`y:${decade}s`)}
+									>
+										{decade}s
+									</button>
+									{row.map((year) =>
+										year > thisYear ? (
+											<span key={year} />
+										) : (
+											<button
+												key={year}
+												type="button"
+												title={has.has(year) ? String(year) : `${year}: no releases`}
+												className={`${has.has(year) ? "" : "none"}${lit(year) ? " on" : ""}`}
+												onMouseEnter={() => setHovered(year)}
+												onClick={() => pickYear(year)}
+											>
+												{String(year).slice(-2)}
+											</button>
+										),
+									)}
+								</div>
+							))}
+						</div>
+					)}
+					{mode === "dates" && (
+						<div className="rl-range-presets rl-dates">
+							<input type="date" aria-label="From" value={custom.from} max={custom.to || undefined} onChange={(event) => onCustom({ ...custom, from: event.target.value })} />
+							<span>to</span>
+							<input type="date" aria-label="To" value={custom.to} min={custom.from || undefined} onChange={(event) => onCustom({ ...custom, to: event.target.value })} />
+						</div>
+					)}
+					<div className="rl-range-foot">
+						<button type="button" className="rl-pill" onClick={() => setOpen(false)}>
+							Close
+						</button>
+					</div>
+				</div>
+			)}
+		</div>
+	);
+};

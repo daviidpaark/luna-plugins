@@ -3,20 +3,20 @@ import React from "react";
 import { Messager } from "@luna/core";
 
 import { AlbumCard, Icon, Placeholders, showError, useChunks } from "../../../shared/cards";
-import { Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { DateRangePicker, Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
 import { checkIcon, chevronIcon } from "../../../shared/icons";
 import { albumSaved, cached, libraryChanged, refreshAlbums, refreshArtists } from "../../../shared/library";
 import { RELEASE_TYPES, savedIndex, searchMatcher, type Album, type Artist, type Id, type ReleaseType } from "../../../shared/logic";
 import { usePlace } from "../../../shared/navigation";
+import { dateRangeBounds, dateRangePhrase, dateRangeTitle, inDateRange, parseDateRange, releaseYears, widerDateRange, type Bounds, type DateRange } from "../../../shared/range";
 import { pushReleases } from "../../../shared/server";
-import { loadCatalog, readView, sync, WINDOW_DAYS, writeView, type Catalog } from "./catalog";
+import { loadCatalog, readView, sync, writeView, type Catalog } from "./catalog";
 import { countTypes, DAY, isoDay, splitUpcoming, takeFirst, toSections, uniqueEntries, type Entry } from "./feed";
 
-type View = { days: number; types: ReleaseType[]; oldestFirst: boolean; showUpcoming: boolean };
+/** A range of 0 is all time: everything the catalog depth setting read. */
+type View = { range: DateRange; from: string; to: string; types: ReleaseType[]; oldestFirst: boolean; showUpcoming: boolean };
 
-const DEFAULT_VIEW: View = { days: 30, types: RELEASE_TYPES, oldestFirst: false, showUpcoming: true };
-/** 0 is all time: everything the catalog depth setting read. */
-const RANGES = [7, 14, 30, 60, 90, WINDOW_DAYS, 0];
+const DEFAULT_VIEW: View = { range: 30, from: "", to: "", types: RELEASE_TYPES, oldestFirst: false, showUpcoming: true };
 const TYPE_LABELS: Record<ReleaseType, string> = { album: "Albums", ep: "EPs", single: "Singles" };
 const STALE = DAY;
 
@@ -110,7 +110,9 @@ export const ReleaseList = () => {
 			if (!current) return;
 			setCatalog(known);
 			setSaved(savedAlbums);
-			setViewState(savedView);
+			// Older versions saved a day count as `days`
+			const { days, ...rest } = savedView as View & { days?: number };
+			setViewState({ ...rest, range: parseDateRange(rest.range) ?? parseDateRange(days) ?? DEFAULT_VIEW.range });
 			setReady(true);
 			await (Date.now() - known.at > STALE ? refresh() : refreshSaved());
 		})().catch(showError);
@@ -137,15 +139,16 @@ export const ReleaseList = () => {
 		const matcher = searchMatcher(query);
 		return (entry: Entry) => matcher(`${entry.title} ${entry.artist}`) && (activeSaved === undefined || activeSaved(entry));
 	}, [query, activeSaved]);
-	const since = view.days > 0 ? isoDay(Date.now() - view.days * DAY) : "";
-	const ranged = React.useMemo(() => (since ? out.filter(({ released }) => released >= since) : out), [out, since]);
+	const bounds = React.useMemo(() => dateRangeBounds(view.range, view), [view.range, view.from, view.to, today]);
+	const years = React.useMemo(() => releaseYears(out.map(({ released }) => released)), [out]);
+	const ranged = React.useMemo(() => out.filter(({ released }) => inDateRange(released, bounds)), [out, bounds]);
 	const searched = React.useMemo(() => ranged.filter(matches), [ranged, matches]);
 	const counts = React.useMemo(() => countTypes(searched), [searched]);
 	const visible = React.useMemo(() => searched.filter(({ type }) => view.types.includes(type)), [searched, view.types]);
 	const sections = React.useMemo(() => toSections(visible, view.oldestFirst, today), [visible, view.oldestFirst, today]);
 	const coming = React.useMemo(() => upcoming.filter((entry) => matches(entry) && view.types.includes(entry.type)), [upcoming, matches, view.types]);
 
-	const { shown, end } = useChunks(visible.length, `${query}|${onlySaved}|${view.days}|${view.types.join()}|${view.oldestFirst}`, place.key);
+	const { shown, end } = useChunks(visible.length, `${query}|${onlySaved}|${bounds.from}|${bounds.to}|${view.types.join()}|${view.oldestFirst}`, place.key);
 	const firstLoad = !ready || (progress !== undefined && catalog.releases.length === 0);
 
 	const toggleType = (type: ReleaseType) => {
@@ -155,15 +158,13 @@ export const ReleaseList = () => {
 
 	const renderEmpty = () => {
 		if (catalog.releases.length === 0) return <Empty text={status || "No releases yet."} action="Refresh" onClick={() => void refresh()} />;
-		const wider =
-			view.days > 0
-				? RANGES.find((days) => {
-						if (days <= view.days) return false;
-						const cutoff = isoDay(Date.now() - days * DAY);
-						return out.some((entry) => entry.released >= cutoff && view.types.includes(entry.type) && matches(entry));
-					})
-				: undefined;
-		if (wider !== undefined) return <Empty text={`No releases in the last ${view.days} days.`} action={`Show ${wider} days`} onClick={() => setView({ days: wider })} />;
+		if (view.range !== 0) {
+			const hasMatches = (range: Bounds) => out.some((entry) => inDateRange(entry.released, range) && view.types.includes(entry.type) && matches(entry));
+			const wider = widerDateRange(bounds, hasMatches);
+			if (wider !== 0 || hasMatches({ from: "", to: "" })) {
+				return <Empty text={`No releases ${dateRangePhrase(view.range)}.`} action={`Show ${dateRangeTitle(wider).toLowerCase()}`} onClick={() => setView({ range: wider })} />;
+			}
+		}
 		const clear = () => {
 			setInput("");
 			setOnlySaved(false);
@@ -191,13 +192,7 @@ export const ReleaseList = () => {
 			</header>
 			<div className="rl-row rl-find">
 				<Search value={input} onChange={setInput} placeholder="Search releases or artists" />
-				<select aria-label="Range" value={view.days} onChange={(event) => setView({ days: Number(event.target.value) })}>
-					{RANGES.map((days) => (
-						<option key={days} value={days}>
-							{days > 0 ? `Last ${days} days` : "All time"}
-						</option>
-					))}
-				</select>
+				<DateRangePicker range={view.range} custom={view} years={years} onRange={(range) => setView({ range })} onCustom={({ from, to }) => setView({ from, to })} />
 				<select aria-label="Sort" value={String(view.oldestFirst)} onChange={(event) => setView({ oldestFirst: event.target.value === "true" })}>
 					<option value="false">Newest first</option>
 					<option value="true">Oldest first</option>

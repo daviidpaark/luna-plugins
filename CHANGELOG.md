@@ -5,6 +5,11 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.12] - 2026-12-16
+
+### Added
+- **Random Library, Release List:** A release date picker modelled on RateYourMusic's: pick All time, Recent (last 7 to 90 days, this month, last month, this year, last year), a year or decade, a year range, or custom dates, with years and decades chosen on a decade-by-year grid. In Random Library it narrows Albums and Discover, so Shuffle and Random pick only from that period.
+
 ## [0.1.11] - 2026-12-15
 
 ### Fixed
