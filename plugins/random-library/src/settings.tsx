@@ -6,11 +6,12 @@ import { LunaButtonSetting, LunaSettings } from "@luna/ui";
 import { ColorSettings } from "../../../shared/colors";
 import { cached, clearCache } from "../../../shared/library";
 import type { Album, Artist } from "../../../shared/logic";
-import { pushLibrary, ServerSettings } from "../../../shared/server";
+import { HiddenSettings, pushLibrary, ServerSettings } from "../../../shared/server";
 
 export const Settings = () => (
 	<LunaSettings>
 		<ColorSettings />
+		<HiddenSettings />
 		<ServerSettings onSync={async () => pushLibrary(await cached<Album[]>("albums", []), await cached<Artist[]>("artists", []), true)} />
 		<LunaButtonSetting
 			title="Cache"

@@ -3,20 +3,21 @@ import React from "react";
 import { Messager } from "@luna/core";
 
 import { AlbumCard, Icon, Placeholders, showError, useChunks } from "../../../shared/cards";
-import { DateRangePicker, Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { DateRangePicker, Empty, HiddenPill, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { hiddenArtistKey, hiddenArtistKeys } from "../../../shared/hidden";
 import { checkIcon, chevronIcon } from "../../../shared/icons";
 import { albumSaved, cached, libraryChanged, refreshAlbums, refreshArtists } from "../../../shared/library";
 import { RELEASE_TYPES, savedIndex, searchMatcher, type Album, type Artist, type Id, type ReleaseType } from "../../../shared/logic";
 import { usePlace } from "../../../shared/navigation";
 import { dateRangeBounds, dateRangePhrase, dateRangeTitle, inDateRange, parseDateRange, releaseYears, widerDateRange, type Bounds, type DateRange } from "../../../shared/range";
-import { pushReleases } from "../../../shared/server";
+import { pushReleases, useHiddenArtists } from "../../../shared/server";
 import { loadCatalog, readView, sync, writeView, type Catalog } from "./catalog";
 import { countTypes, DAY, isoDay, splitUpcoming, takeFirst, toSections, uniqueEntries, type Entry } from "./feed";
 
 /** A range of 0 is all time: everything the catalog depth setting read. */
-type View = { range: DateRange; from: string; to: string; types: ReleaseType[]; oldestFirst: boolean; showUpcoming: boolean };
+type View = { range: DateRange; from: string; to: string; types: ReleaseType[]; oldestFirst: boolean; showUpcoming: boolean; showHidden: boolean };
 
-const DEFAULT_VIEW: View = { range: 30, from: "", to: "", types: RELEASE_TYPES, oldestFirst: false, showUpcoming: true };
+const DEFAULT_VIEW: View = { range: 30, from: "", to: "", types: RELEASE_TYPES, oldestFirst: false, showUpcoming: true, showHidden: false };
 const TYPE_LABELS: Record<ReleaseType, string> = { album: "Albums", ep: "EPs", single: "Singles" };
 const STALE = DAY;
 
@@ -132,7 +133,12 @@ export const ReleaseList = () => {
 
 	const today = isoDay(Date.now());
 	const isSaved = React.useMemo(() => savedIndex(saved), [saved]);
-	const { out, upcoming } = React.useMemo(() => splitUpcoming(uniqueEntries(catalog.releases, new Set(saved.map(({ id }) => id))), today), [catalog, saved, today]);
+	const unique = React.useMemo(() => uniqueEntries(catalog.releases, new Set(saved.map(({ id }) => id))), [catalog, saved]);
+	const hiddenArtists = useHiddenArtists();
+	const hiddenKeys = React.useMemo(() => hiddenArtistKeys(hiddenArtists, unique), [hiddenArtists, unique]);
+	const isHidden = React.useCallback((entry: Entry) => hiddenKeys.has(hiddenArtistKey(entry)), [hiddenKeys]);
+	const unhidden = React.useMemo(() => (view.showHidden || hiddenKeys.size === 0 ? unique : unique.filter((entry) => !isHidden(entry))), [unique, view.showHidden, hiddenKeys, isHidden]);
+	const { out, upcoming } = React.useMemo(() => splitUpcoming(unhidden, today), [unhidden, today]);
 
 	const activeSaved = onlySaved ? isSaved : undefined;
 	const matches = React.useMemo(() => {
@@ -144,11 +150,15 @@ export const ReleaseList = () => {
 	const ranged = React.useMemo(() => out.filter(({ released }) => inDateRange(released, bounds)), [out, bounds]);
 	const searched = React.useMemo(() => ranged.filter(matches), [ranged, matches]);
 	const counts = React.useMemo(() => countTypes(searched), [searched]);
+	const hiddenCount = React.useMemo(
+		() => (hiddenKeys.size === 0 ? 0 : unique.filter((entry) => isHidden(entry) && entry.released <= today && inDateRange(entry.released, bounds) && view.types.includes(entry.type) && matches(entry)).length),
+		[unique, hiddenKeys, isHidden, today, bounds, view.types, matches],
+	);
 	const visible = React.useMemo(() => searched.filter(({ type }) => view.types.includes(type)), [searched, view.types]);
 	const sections = React.useMemo(() => toSections(visible, view.oldestFirst, today), [visible, view.oldestFirst, today]);
 	const coming = React.useMemo(() => upcoming.filter((entry) => matches(entry) && view.types.includes(entry.type)), [upcoming, matches, view.types]);
 
-	const { shown, end } = useChunks(visible.length, `${query}|${onlySaved}|${bounds.from}|${bounds.to}|${view.types.join()}|${view.oldestFirst}`, place.key);
+	const { shown, end } = useChunks(visible.length, `${query}|${onlySaved}|${bounds.from}|${bounds.to}|${view.types.join()}|${view.oldestFirst}|${view.showHidden}`, place.key);
 	const firstLoad = !ready || (progress !== undefined && catalog.releases.length === 0);
 
 	const toggleType = (type: ReleaseType) => {
@@ -206,6 +216,7 @@ export const ReleaseList = () => {
 					<button className={onlySaved ? "rl-pill active" : "rl-pill"} aria-pressed={onlySaved} onClick={() => setOnlySaved(!onlySaved)}>
 						<Icon svg={checkIcon} /> In Library
 					</button>
+					{hiddenArtists.length > 0 && <HiddenPill on={view.showHidden} count={hiddenCount} onToggle={() => setView({ showHidden: !view.showHidden })} />}
 				</div>
 			</div>
 			{firstLoad && <Placeholders />}

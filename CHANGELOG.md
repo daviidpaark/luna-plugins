@@ -5,6 +5,11 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.13] - 2026-12-16
+
+### Added
+- **Random Library, Release List:** Hide an artist with the eye button on a Discover cover. Hidden artists are left out of Discover and Release List, a Hidden button on each shows them again, and Settings > Hidden in either plugin lists them with + Restore. The list is shared with Spotify through Streaming Library (0.2.9 or later); another service's artist is hidden here when the name and at least one release match.
+
 ## [0.1.12] - 2026-12-16
 
 ### Added

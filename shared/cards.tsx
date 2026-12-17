@@ -3,7 +3,7 @@ import React from "react";
 import { Messager } from "@luna/core";
 
 import { TYPE_NAMES } from "./colors";
-import { checkIcon, playIcon, plusIcon, userIcon } from "./icons";
+import { checkIcon, eyeOffIcon, playIcon, plusIcon, userIcon } from "./icons";
 import { artistIdOf, openAlbum, openAlbumMenu, openArtist, openArtistMenu, playAlbum, saveAlbum } from "./library";
 import type { Album, Artist, Id, Release } from "./logic";
 import { rememberSpot, scrollerOf, spotOf } from "./navigation";
@@ -215,10 +215,10 @@ const ArtistLink = ({ album, name }: { album: Album; name: string }) => {
 	);
 };
 
-type AlbumCardProps = { album: Album | Release; saved?: boolean; compact?: boolean; unreleased?: boolean };
+type AlbumCardProps = { album: Album | Release; saved?: boolean; compact?: boolean; unreleased?: boolean; onHide?: (album: Album) => void };
 
 /** `saved` shows the library mark or the save button; a discography release knows it itself. */
-export const AlbumCard = React.memo(({ album, saved, compact = false, unreleased = false }: AlbumCardProps) => {
+export const AlbumCard = React.memo(({ album, saved, compact = false, unreleased = false, onHide }: AlbumCardProps) => {
 	const openMenu = React.useContext(OpenMenu);
 	const release = isRelease(album) ? album : undefined;
 	const isSaved = release?.isSaved ?? saved;
@@ -236,6 +236,11 @@ export const AlbumCard = React.memo(({ album, saved, compact = false, unreleased
 					) : (
 						<SaveButton album={album} />
 					))}
+				{onHide && album.artistId !== undefined && !compact && (
+					<button className="rl-hide" title={`Hide ${album.artist} from Discover and Release List`} aria-label={`Hide ${album.artist}`} onClick={() => onHide(album)}>
+						<Icon svg={eyeOffIcon} />
+					</button>
+				)}
 				{!unreleased && (
 					<button className="rl-play" aria-label={`Play ${album.title}`} onClick={() => playAlbum(album.id).catch(showError)}>
 						<Icon svg={playIcon} />

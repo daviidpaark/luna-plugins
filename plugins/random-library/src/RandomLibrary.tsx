@@ -1,7 +1,10 @@
 import React from "react";
 
+import { Messager } from "@luna/core";
+
 import { AlbumCard, ArtistCard, EditionsMenu, Grid, Icon, imageUrl, Placeholders, showError } from "../../../shared/cards";
-import { DateRangePicker, Empty, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { DateRangePicker, Empty, HiddenPill, ProgressLine, RefreshButton, Search, SettingsButton, useDebounced } from "../../../shared/controls";
+import { hiddenArtistKey, hiddenArtistKeys, hiddenEntry } from "../../../shared/hidden";
 import { backIcon, outIcon, playIcon, shuffleIcon } from "../../../shared/icons";
 import {
 	albumSaved,
@@ -44,7 +47,7 @@ import {
 } from "../../../shared/logic";
 import { go, usePlace } from "../../../shared/navigation";
 import { dateRangeBounds, dateRangePhrase, inDateRange, parseDateRange, releaseYears, type DateRange } from "../../../shared/range";
-import { pushLibrary } from "../../../shared/server";
+import { changeHidden, pushLibrary, useHiddenArtists } from "../../../shared/server";
 
 type Mode = "albums" | "artists" | "discover";
 type View = {
@@ -55,6 +58,8 @@ type View = {
 	discoverSort: Sort;
 	discoverTypes: ReleaseType[];
 	discoverSaved: boolean;
+	/** Show releases by hidden artists in Discover */
+	discoverHidden: boolean;
 	/** Release date range for Albums and Discover */
 	range: DateRange;
 	from: string;
@@ -69,6 +74,7 @@ const DEFAULT_VIEW: View = {
 	discoverSort: "shuffle",
 	discoverTypes: ["album", "ep"],
 	discoverSaved: false,
+	discoverHidden: false,
 	range: 0,
 	from: "",
 	to: "",
@@ -385,19 +391,38 @@ export const RandomLibrary = () => {
 	const discoverYears = React.useMemo(() => releaseYears(catalog?.releases.map(({ released }) => released) ?? []), [catalog]);
 	const discoverGrouped = React.useMemo(() => groupCatalog(catalog?.releases ?? []), [catalog]);
 	const discoverShuffled = React.useMemo(() => shuffleByArtist(discoverGrouped), [discoverGrouped, discoverShuffles]);
+	const hiddenArtists = useHiddenArtists(place.mode === "discover");
+	const hiddenKeys = React.useMemo(() => hiddenArtistKeys(hiddenArtists, discoverGrouped), [hiddenArtists, discoverGrouped]);
+	const hideArtist = React.useCallback(
+		(album: Album) => {
+			if (album.artistId === undefined) return;
+			changeHidden({ add: [hiddenEntry(album.artistId, album.artist, discoverGrouped)], remove: [] });
+			Messager.Info(`Hid ${album.artist}. Restore in Settings > Hidden.`);
+		},
+		[discoverGrouped],
+	);
 	// Saved state is layered on top of the shuffled list, so saving an album doesn't regroup or reshuffle
-	const discoverPool = React.useMemo(
+	const discoverRanged = React.useMemo(
 		() => flagSavedReleases(discoverShuffled, savedAlbums).filter(({ released }) => inDateRange(released, bounds)),
 		[discoverShuffled, savedAlbums, bounds],
 	);
+	const discoverPool = React.useMemo(
+		() => (view.discoverHidden || hiddenKeys.size === 0 ? discoverRanged : discoverRanged.filter((release) => !hiddenKeys.has(hiddenArtistKey(release)))),
+		[discoverRanged, hiddenKeys, view.discoverHidden],
+	);
 	const discoverCounts = React.useMemo(() => {
-		const counts = { album: 0, ep: 0, single: 0, saved: 0 };
+		const counts = { album: 0, ep: 0, single: 0, saved: 0, hidden: 0 };
 		for (const release of discoverPool) {
 			if (view.discoverSaved || !release.isSaved) counts[release.type]++;
 			if (release.isSaved && view.discoverTypes.includes(release.type)) counts.saved++;
 		}
+		if (hiddenKeys.size > 0) {
+			for (const release of discoverRanged) {
+				if (hiddenKeys.has(hiddenArtistKey(release)) && view.discoverTypes.includes(release.type) && (view.discoverSaved || !release.isSaved)) counts.hidden++;
+			}
+		}
 		return counts;
-	}, [discoverPool, view.discoverSaved, view.discoverTypes]);
+	}, [discoverPool, discoverRanged, hiddenKeys, view.discoverSaved, view.discoverTypes]);
 	const visibleDiscover = React.useMemo(() => {
 		const matches = searchMatcher(discoverQuery);
 		const list = discoverPool.filter(
@@ -570,6 +595,7 @@ export const RandomLibrary = () => {
 						>
 							{FILTER_LABELS.saved} <small>{discoverCounts.saved}</small>
 						</button>
+						{hiddenArtists.length > 0 && <HiddenPill on={view.discoverHidden} count={discoverCounts.hidden} onToggle={() => setView({ discoverHidden: !view.discoverHidden })} />}
 					</div>
 				</div>
 			)}
@@ -600,8 +626,8 @@ export const RandomLibrary = () => {
 						key={place.key}
 						place={place.key}
 						items={visibleDiscover}
-						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${discoverShuffles}|${rangeKey}`}
-						render={(release) => <AlbumCard key={release.id} album={release} />}
+						resetKey={`${discoverQuery}|${view.discoverSort}|${view.discoverTypes.join()}|${view.discoverSaved}|${view.discoverHidden}|${discoverShuffles}|${rangeKey}`}
+						render={(release) => <AlbumCard key={release.id} album={release} onHide={view.discoverHidden && hiddenKeys.has(hiddenArtistKey(release)) ? undefined : hideArtist} />}
 					/>
 				</EditionsMenu>
 			) : inAlbums ? (

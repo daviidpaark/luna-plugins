@@ -4,7 +4,7 @@ import { Messager } from "@luna/core";
 import { LunaButtonSetting, LunaSetting, LunaSettings } from "@luna/ui";
 
 import { ColorSettings } from "../../../shared/colors";
-import { pushReleases, ServerSettings } from "../../../shared/server";
+import { HiddenSettings, pushReleases, ServerSettings } from "../../../shared/server";
 import { clearCatalog, DEPTHS, loadCatalog, loadDepth, saveDepth } from "./catalog";
 
 const DEPTH_LABELS: Record<number, string> = { 90: "90 days", 180: "180 days", 365: "1 year", 0: "All time" };
@@ -39,6 +39,7 @@ export const Settings = () => (
 	<LunaSettings>
 		<ColorSettings />
 		<DepthSetting />
+		<HiddenSettings />
 		<ServerSettings onSync={async () => pushReleases((await loadCatalog()).releases, true)} />
 		<LunaButtonSetting
 			title="Cache"

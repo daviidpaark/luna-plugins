@@ -105,6 +105,9 @@ export const styles = (pageName: string) => `
 .rl-play svg, .rl-edition-play svg { fill: currentColor; }
 .rl-card:hover .rl-play, .rl-play:focus-visible { opacity: 1; transform: none; }
 .rl-page .rl-play:hover { transform: scale(1.08); }
+.rl-page .rl-hide { position: absolute; left: 10px; bottom: 10px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: rgba(0, 0, 0, .7); color: #fff; font-size: 15px; opacity: 0; transition: opacity .2s; }
+.rl-card:hover .rl-hide, .rl-hide:focus-visible { opacity: 1; }
+.rl-page .rl-hide:hover { background: rgba(0, 0, 0, .9); }
 .rl-page .rl-title, .rl-artists { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rl-page .rl-title { align-self: flex-start; font-size: 15px; font-weight: 700; }
 .rl-artists { min-width: 0; color: var(--rl-subtle); }

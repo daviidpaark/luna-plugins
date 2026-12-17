@@ -3,7 +3,7 @@ import React from "react";
 import { currentSettingsTab, settingsPage } from "@luna/ui";
 
 import { Icon } from "./cards";
-import { refreshIcon, searchIcon, settingsIcon } from "./icons";
+import { eyeOffIcon, refreshIcon, searchIcon, settingsIcon } from "./icons";
 import {
 	CUSTOM_RANGE,
 	DATE_MODES,
@@ -224,3 +224,10 @@ export const DateRangePicker = ({
 		</div>
 	);
 };
+
+/** Shows releases by hidden artists while on; the count is how many are left out. */
+export const HiddenPill = ({ on, count, onToggle }: { on: boolean; count: number; onToggle: () => void }) => (
+	<button className={on ? "rl-pill active" : "rl-pill"} aria-pressed={on} title={on ? "Leave out hidden artists" : "Show releases by hidden artists"} onClick={onToggle}>
+		<Icon svg={eyeOffIcon} /> Hidden <small>{count.toLocaleString()}</small>
+	</button>
+);
