@@ -8,6 +8,10 @@ import {
 	CUSTOM_RANGE,
 	DATE_MODES,
 	DATE_RANGES,
+	blockName,
+	decadeBlock,
+	joinBlocks,
+	yearBlock,
 	dateRangeMode,
 	dateRangeTitle,
 	decadeRows,
@@ -16,6 +20,7 @@ import {
 	type CustomDates,
 	type DateMode,
 	type DateRange,
+	type YearBlock,
 } from "./range";
 
 export const useDebounced = (value: string) => {
@@ -95,8 +100,8 @@ export const DateRangePicker = ({
 }) => {
 	const [open, setOpen] = React.useState(false);
 	const [mode, setMode] = React.useState<DateMode>(() => dateRangeMode(range));
-	const [spanStart, setSpanStart] = React.useState<number>();
-	const [hovered, setHovered] = React.useState<number>();
+	const [spanStart, setSpanStart] = React.useState<YearBlock>();
+	const [hovered, setHovered] = React.useState<YearBlock>();
 	const box = React.useRef<HTMLDivElement>(null);
 	const has = React.useMemo(() => new Set(years), [years]);
 	const rows = React.useMemo(() => decadeRows(years), [years]);
@@ -128,23 +133,25 @@ export const DateRangePicker = ({
 		if (next === "all") onRange(0);
 		if (next === "dates") onRange(CUSTOM_RANGE);
 	};
-	const pickYear = (year: number) => {
-		if (mode === "year") return onRange(`y:${year}`);
-		if (spanStart === undefined) return setSpanStart(year);
+	const pick = (block: YearBlock, single: DateRange) => {
+		if (mode === "year") return onRange(single);
+		if (spanStart === undefined) return setSpanStart(block);
 		setSpanStart(undefined);
-		onRange(yearsRange(spanStart, year));
+		const { start, end } = joinBlocks(spanStart, block);
+		onRange(yearsRange(start, end));
 	};
 
 	const picked = yearSpan(range);
-	const lit = (year: number): boolean => {
-		if (mode === "span" && spanStart !== undefined) {
-			const other = hovered ?? spanStart;
-			return year >= Math.min(spanStart, other) && year <= Math.max(spanStart, other);
-		}
-		return picked !== undefined && dateRangeMode(range) === mode && year >= picked.start && year <= picked.end;
-	};
-	const hint = mode === "year" ? "Click a year, or a decade on the left." : spanStart === undefined ? "Click the first year, then the last." : `From ${spanStart}: click the last year.`;
+	const shown = mode === "span" && spanStart !== undefined ? joinBlocks(spanStart, hovered ?? spanStart) : picked !== undefined && dateRangeMode(range) === mode ? picked : undefined;
 	const thisYear = new Date().getFullYear();
+	const lit = (year: number): boolean => shown !== undefined && year >= shown.start && year <= shown.end;
+	const decadeLit = (decade: number): boolean => shown !== undefined && decade >= shown.start && Math.min(decade + 9, thisYear) <= shown.end;
+	const hint =
+		mode === "year"
+			? "Click a year, or a decade on the left."
+			: spanStart === undefined
+				? "Click the first year or decade, then the last."
+				: `From ${blockName(spanStart)}: click the last year or decade.`;
 	const grid = mode === "year" || mode === "span";
 
 	return (
@@ -181,9 +188,9 @@ export const DateRangePicker = ({
 								<div key={decade} className="rl-range-row">
 									<button
 										type="button"
-										className={`rl-range-decade${mode === "year" && picked?.kind === "decade" && picked.start === decade ? " on" : ""}`}
-										disabled={mode !== "year"}
-										onClick={() => onRange(`y:${decade}s`)}
+										className={`rl-range-decade${decadeLit(decade) ? " on" : ""}`}
+										onMouseEnter={() => setHovered(decadeBlock(decade))}
+										onClick={() => pick(decadeBlock(decade), `y:${decade}s`)}
 									>
 										{decade}s
 									</button>
@@ -196,8 +203,8 @@ export const DateRangePicker = ({
 												type="button"
 												title={has.has(year) ? String(year) : `${year}: no releases`}
 												className={`${has.has(year) ? "" : "none"}${lit(year) ? " on" : ""}`}
-												onMouseEnter={() => setHovered(year)}
-												onClick={() => pickYear(year)}
+												onMouseEnter={() => setHovered(yearBlock(year))}
+												onClick={() => pick(yearBlock(year), `y:${year}`)}
 											>
 												{String(year).slice(-2)}
 											</button>

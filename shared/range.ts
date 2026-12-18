@@ -37,6 +37,18 @@ export const yearSpan = (range: unknown): YearSpan | undefined => {
 /** The range for two clicked years, in either order. */
 export const yearsRange = (a: number, b: number): DateRange => (a === b ? `y:${a}` : `y:${Math.min(a, b)}-${Math.max(a, b)}`);
 
+/** A clicked year or decade on the picker grid. */
+export type YearBlock = { start: number; end: number };
+
+export const yearBlock = (year: number): YearBlock => ({ start: year, end: year });
+export const decadeBlock = (decade: number): YearBlock => ({ start: decade, end: decade + 9 });
+
+/** Both clicked blocks and everything between, in either order. */
+export const joinBlocks = (a: YearBlock, b: YearBlock): YearBlock => ({ start: Math.min(a.start, b.start), end: Math.max(a.end, b.end) });
+
+/** "1984" or "1980s" */
+export const blockName = ({ start, end }: YearBlock): string => (start === end ? String(start) : `${start}s`);
+
 /** Select values and stored values arrive as text; anything unknown is undefined. */
 export const parseDateRange = (value: unknown): DateRange | undefined => {
 	const number = typeof value === "number" ? value : typeof value === "string" && value !== "" ? Number(value) : NaN;

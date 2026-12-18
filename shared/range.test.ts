@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dateRangeBounds, dateRangeMode, dateRangePhrase, dateRangeTitle, decadeRows, inDateRange, parseDateRange, releaseDay, releaseYears, widerDateRange, yearsRange } from "./range";
+import { dateRangeBounds, dateRangeMode, dateRangePhrase, dateRangeTitle, decadeBlock, decadeRows, inDateRange, parseDateRange, releaseDay, releaseYears, widerDateRange, yearBlock, yearsRange, joinBlocks, blockName } from "./range";
 
 const now = new Date(2026, 11, 16, 15, 0, 0);
 
@@ -70,6 +70,12 @@ test("years and decades", () => {
 	assert.deepEqual(dateRangeBounds("y:1984-2016", {}, now), { from: "1984-01-01", to: "2016-12-31" });
 	assert.equal(yearsRange(2016, 1984), "y:1984-2016");
 	assert.equal(yearsRange(2001, 2001), "y:2001");
+	assert.deepEqual(joinBlocks(decadeBlock(2010), decadeBlock(1980)), { start: 1980, end: 2019 });
+	assert.deepEqual(joinBlocks(yearBlock(1984), decadeBlock(1990)), { start: 1984, end: 1999 });
+	assert.deepEqual(joinBlocks(yearBlock(2016), decadeBlock(1980)), { start: 1980, end: 2016 });
+	assert.deepEqual(joinBlocks(decadeBlock(1980), yearBlock(1984)), { start: 1980, end: 1989 });
+	assert.equal(blockName(decadeBlock(1980)), "1980s");
+	assert.equal(blockName(yearBlock(1984)), "1984");
 	assert.equal(dateRangePhrase("y:1984-2016"), "from 1984 to 2016");
 	assert.equal(dateRangeTitle("y:1984-2016"), "1984–2016");
 	assert.equal(dateRangeTitle("y:2010s"), "2010s");

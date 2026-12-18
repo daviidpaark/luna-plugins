@@ -78,7 +78,6 @@ export const styles = (pageName: string) => `
 .rl-page .rl-range-row button.none { color: var(--rl-subtle); opacity: .45; }
 .rl-page .rl-range-row button.on, .rl-page .rl-range-row button.on:hover { background: var(--rl-text); color: #000; opacity: 1; }
 .rl-page .rl-range-decade { color: var(--rl-subtle); font-weight: 700; }
-.rl-page .rl-range-decade:disabled { cursor: default; }
 .rl-range-foot { display: flex; justify-content: center; padding: 12px; }
 .rl-filters { margin-bottom: 24px; gap: 10px 16px; }
 .rl-page .rl-pill { min-height: 36px; padding: 6px 14px; border-radius: 999px; }
