@@ -5,8 +5,8 @@ import type { Progress } from "../../../shared/library";
 import type { Artist, Id, ReleaseType } from "../../../shared/logic";
 import { DAY, isoDay, type Entry } from "./feed";
 
-/** `depth` is how many days back the releases were read (0 for all of them). */
-export type Catalog = { at: number; releases: Entry[]; depth?: number };
+/** `depth` is how many days back the releases were read (0 for all of them), and `read` the artists read that far. */
+export type Catalog = { at: number; releases: Entry[]; depth?: number; read?: Id[] };
 export type SyncResult = { catalog: Catalog; added: number; failed: number };
 
 export const WINDOW_DAYS = 180;
@@ -95,11 +95,13 @@ const basics = (album: Resource) => ({
 
 type Found = { album: Resource; via: Id[] };
 
-/** Every followed artist's releases since `cutoff`, 20 artists to a request. Reading back stops at releases in `known`. */
-const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlySet<string>, maxPages: number, onProgress: Progress) => {
+/** Every followed artist's releases since `cutoff`, 20 artists to a request. For artists in `read`, reading back stops at their releases in `known`. */
+const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlyMap<string, Entry>, read: ReadonlySet<string>, maxPages: number, onProgress: Progress) => {
 	const found = new Map<string, Found>();
 	/** Artists whose older releases weren't read. */
 	const partial = new Set<string>();
+	/** Artists whose older releases were asked for. */
+	const extended = new Set<string>();
 	const failed = new Set<string>();
 	const note = (artistId: string, album: Resource) => {
 		if (dateOf(album) < cutoff) return;
@@ -127,8 +129,11 @@ const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlyS
 				const albums = (artist.relationships?.albums?.data ?? []).flatMap(({ id }) => included.get(`albums/${id}`) ?? []);
 				for (const album of albums) note(artist.id, album);
 				if (albums.length < INCLUDED || albums.some((album) => dateOf(album) < cutoff)) continue;
-				if (albums.some(({ id }) => known.has(id))) partial.add(artist.id);
-				else await scanRest(artist.id);
+				if (read.has(artist.id) && albums.some(({ id }) => known.get(id)?.via.includes(Number(artist.id)))) partial.add(artist.id);
+				else {
+					extended.add(artist.id);
+					await scanRest(artist.id);
+				}
 			}
 		} catch (error) {
 			console.warn("[Release List]", error);
@@ -136,12 +141,14 @@ const scan = async (artists: readonly Artist[], cutoff: string, known: ReadonlyS
 		}
 		onProgress((done += batch.length), artists.length);
 	});
-	return { found, partial, failed };
+	return { found, partial, extended, failed };
 };
 
 /** Credits and covers, only read for releases that weren't known. A batch that fails is tried again by the next sync. */
-const describe = async (found: readonly Found[], onProgress: Progress, onPartial: (entries: Entry[]) => void): Promise<Entry[]> => {
+const describe = async (found: readonly Found[], onProgress: Progress, onPartial: (entries: Entry[]) => void): Promise<{ entries: Entry[]; missed: Set<string> }> => {
 	const entries: Entry[] = [];
+	/** Artists with releases in a batch that failed. */
+	const missed = new Set<string>();
 	let done = 0;
 	let lastProgressAt = 0;
 	let lastPartialAt = 0;
@@ -159,7 +166,10 @@ const describe = async (found: readonly Found[], onProgress: Progress, onPartial
 		const document = await get("/albums", { "filter[id]": batch.map(({ album }) => album.id), include: ["artists", "coverArt"] }).catch((error) => {
 			console.warn("[Release List]", error);
 		});
-		if (document === undefined) return;
+		if (document === undefined) {
+			for (const { via } of batch) for (const id of via) missed.add(String(id));
+			return;
+		}
 		const included = index(document);
 		const viaOf = new Map(batch.map(({ album, via }) => [album.id, via]));
 		for (const album of document.data) {
@@ -178,7 +188,7 @@ const describe = async (found: readonly Found[], onProgress: Progress, onPartial
 			});
 		}
 	});
-	return entries;
+	return { entries, missed };
 };
 
 /** A future date often belongs to the physical edition: a release whose tracks can all be played is already out. */
@@ -216,7 +226,8 @@ export const sync = async (artists: readonly Artist[], onScan: Progress, onDescr
 	const resume = before.at > 0 && (before.depth ?? WINDOW_DAYS) === depth;
 	const maxPages = depth > 0 ? EXTRA_PAGES * Math.ceil(depth / WINDOW_DAYS) : Infinity;
 	const known = new Map(before.releases.map((entry) => [String(entry.id), entry]));
-	const { found, partial, failed } = await scan(artists, cutoff, new Set(resume ? known.keys() : []), maxPages, onScan);
+	const readBefore = new Set(resume ? before.read?.map(String) : []);
+	const { found, partial, extended, failed } = await scan(artists, cutoff, known, readBefore, maxPages, onScan);
 	if (artists.length > 0 && failed.size === artists.length) throw new Error("TIDAL didn't answer. Try again later.");
 	const today = isoDay(Date.now());
 	const isOut = await findOut([...found.values()], today);
@@ -247,7 +258,9 @@ export const sync = async (artists: readonly Artist[], onScan: Progress, onDescr
 		for (const entry of date(entries.slice(datedCount))) fresh.push(entry);
 		datedCount = entries.length;
 	};
-	const described = await describe(unknown, onDescribe, (entries) => {
+	// Until this sync finishes, artists it reads further back for only have some of those releases stored
+	const readSoFar = [...readBefore].filter((id) => !extended.has(id)).map(Number);
+	const { entries: described, missed } = await describe(unknown, onDescribe, (entries) => {
 		advanceDated(entries);
 		const releases = [...fresh, ...kept];
 		onPartial(releases);
@@ -256,7 +269,7 @@ export const sync = async (artists: readonly Artist[], onScan: Progress, onDescr
 		if (checkpointPromise === undefined && now - lastCheckpointAt >= CHECKPOINT_MS) {
 			lastCheckpointAt = now;
 			checkpointPromise = Promise.all([
-				store.set<Catalog>("catalog", { at: before.at, releases, depth: before.depth }),
+				store.set<Catalog>("catalog", { at: before.at, releases, depth: before.depth, read: readSoFar }),
 				store.set("catalogMeta", { at: before.at, count: releases.length }),
 			])
 				.then(() => undefined)
@@ -268,7 +281,14 @@ export const sync = async (artists: readonly Artist[], onScan: Progress, onDescr
 	});
 	advanceDated(described);
 	await checkpointPromise;
-	const catalog: Catalog = { at: failed.size > 0 ? before.at : Date.now(), releases: [...fresh, ...kept], depth: failed.size > 0 ? before.depth : depth };
+	const complete = ({ id }: Artist) => !missed.has(String(id)) && (!failed.has(String(id)) || (readBefore.has(String(id)) && !extended.has(String(id))));
+	const catalog: Catalog = {
+		at: failed.size > 0 ? before.at : Date.now(),
+		releases: [...fresh, ...kept],
+		depth: failed.size > 0 ? before.depth : depth,
+		// With failures the old depth stays on record, which only describes these artists when it didn't change
+		read: resume || failed.size === 0 ? artists.filter(complete).map(({ id }) => Number(id)) : [],
+	};
 	await Promise.all([store.set("catalog", catalog), store.set("catalogMeta", { at: catalog.at, count: catalog.releases.length })]);
 	return { catalog, added: before.releases.length === 0 ? 0 : fresh.length, failed: failed.size };
 };

@@ -5,6 +5,11 @@ All notable changes to `luna-plugins` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.16] - 2026-12-29
+
+### Fixed
+- **Release List:** A newly followed artist who shares a release with someone already followed gets all of their releases, not only the newest 20. The same goes for an artist whose first read failed partway or was cut short. The first sync after updating reads every artist in full once, to fill in what earlier syncs missed.
+
 ## [0.1.15] - 2026-12-21
 
 ### Changed
